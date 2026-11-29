@@ -9,7 +9,7 @@ Lightweight, on-demand Linux ARM64 GitHub Actions runners for Docker/OrbStack, p
 - **Disk-backed workspaces with CoW templates**: Jobs mount private `home` and `tmp` subpaths from the shared local Docker volume `ci-work-linux-arm64`. Runner files are cloned per job via Linux `FICLONE` reflinks (with automatic byte-copy fallback); unused runner image templates older than 7 days are pruned automatically.
 - **Preinstalled toolchains & persistent language caches**:
   - Pinned Go `1.26.9` and Node `24.14.0` pre-seeded into `RUNNER_TOOL_CACHE` for offline `setup-go` / `setup-node` reuse, plus `GOPROXY=https://goproxy.cn`.
-  - Direct persistent dependency cache (`DEPENDENCY_CACHE_MODE=trusted` or `trusted-manual`) mounting `ci-deps-linux-arm64-cache` for `GOMODCACHE`, `GOCACHE`, `npm` (`_cacache`), `PIP_CACHE_DIR`, and `CI_JEST_CACHE_DIR`. When starting a job with no sibling jobs running, stale entries (>30 days) are expired and caches over 3 GiB are pruned by age down to 2 GiB automatically.
+  - Direct persistent dependency cache (`DEPENDENCY_CACHE_MODE=trusted` or `trusted-manual`) mounting `ci-deps-linux-arm64-cache` for `GOMODCACHE`, `GOCACHE`, `npm` (`_cacache`), `PIP_CACHE_DIR`, and `CI_JEST_CACHE_DIR`. When starting a job with no sibling jobs running, stale entries (>30 days) are expired and caches over 10 GiB are pruned by age down to 8 GiB automatically.
 - **Optional upstream proxy & DoH**: Set `PUBLIC_EGRESS_UPSTREAM_PROXY` (e.g. `http://host.docker.internal:7897`) and/or `PUBLIC_EGRESS_DOH_URL` (e.g. `https://dns.alidns.com/resolve`) for per-job egress without changing host/OrbStack DNS.
 
 ## Quick start
