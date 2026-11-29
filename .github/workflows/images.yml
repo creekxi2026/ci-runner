@@ -65,7 +65,7 @@ jobs:
               test "$(readlink /tmp/toolcache/node/24.14.0/arm64)" = /usr/local
               test ! -w /opt/go/bin/go
               test ! -w /usr/local/bin/node
-              /usr/lib/postgresql/17/bin/postgres --version | grep -q "PostgreSQL 17\."
+              /usr/lib/postgresql/17/bin/postgres --version | grep -q "(PostgreSQL) 17\."
               /usr/lib/postgresql/17/bin/initdb -D /tmp/pg-probe -A trust >/dev/null
             '
           # Exercise the new image through the real controller's shared-work provisioner.
