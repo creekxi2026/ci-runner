@@ -80,11 +80,3 @@ The socketpair regressions prove no HTTP after CONNECT errors, bidirectional
 half-close draining with real bytes, and diagnostic redaction. The idle tests
 use a controlled monotonic clock/select seam to exercise 100-second delayed
 progress and 300-second idle expiry without waiting those wall-clock durations.
-These prove protocol behavior, not the cause of any historical TLS incident.
-
-Baseline published revision `742fbe8` completed [real CI run
-`37269947775`](https://github.com/creekxi2026/ci-runner/actions/runs/37269947775)
-with four successful jobs. That result does not establish the cause of earlier
-intermittent checkout/TLS failures. Use the close records from deployed images
-to correlate failures with their actual destination IP, connection phase and
-last relay activity; do not infer a historical root cause from unit tests alone.

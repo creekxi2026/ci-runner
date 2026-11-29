@@ -19,14 +19,11 @@ on:
       - cache-init.py
       - cache-env.sh
       - cache-toolcache-init.sh
-      - tools.go
-      - tools-init.py
       - egress.py
       - firewall.sh
       - scripts/runtime_candidate.py
       - tests/test_runtime_candidate.py
       - compose.yaml
-      - cache-compatibility.json
       - toolcache-init.sh
       - tests/test_toolcache.py
       - scripts/image_preflight.py
@@ -86,5 +83,4 @@ jobs:
               test "$(readlink /tmp/toolcache/go/1.26.9/arm64)" = /opt/go
               test ! -w /opt/go/bin/go
             '
-          CI_DISK_INTEGRATION_IMAGE=runtime-candidate:review go test -run '^TestJobDiskRuntime$' -v
           bash scripts/check-shared-work-runtime.sh runtime-candidate:review

@@ -22,9 +22,6 @@ func (f *fleet) prepareWorkspace(ctx context.Context, n string) error {
 		return fmt.Errorf("invalid runner image identity")
 	}
 	cmd := []string{"python3", "/opt/ci/workspace-init.py", "prepare", "--image-id", id}
-	if f.seed != "" {
-		cmd = append(cmd, "--seed", f.seed)
-	}
 	h := secure()
 	h["ReadonlyRootfs"] = true
 	// Cold runner template publication also charges filesystem page cache to

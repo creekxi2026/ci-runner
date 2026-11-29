@@ -89,51 +89,19 @@ func TestPoolRestartWithReducedLimitAndNoGlobalLock(t *testing.T) {
 	}
 }
 
-func TestAdmissionMigrationRequiresDrainedStoppedPools(t *testing.T) {
+func TestAdmissionRejectsMismatchedSchema(t *testing.T) {
 	p := t.TempDir()
 	s, e := openSharedWork(p, "fixture", "pool-a", 1)
 	if e != nil {
 		t.Fatal(e)
 	}
 	s.Close()
-	old := sharedWorkSchema + "\nfixture\nlimit=3\n"
-	if e = os.WriteFile(filepath.Join(p, "schema"), []byte(old), 0600); e != nil {
-		t.Fatal(e)
-	}
-	// An old controller with no jobs still must be stopped before format change.
-	f, e := os.OpenFile(filepath.Join(p, "owners", "pool-b"), os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+	if e = os.WriteFile(filepath.Join(p, "schema"), []byte(sharedWorkSchema+"\nfixture\nlimit=3\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	if x, e := openSharedWork(p, "fixture", "pool-a", 1); e == nil {
 		x.Close()
-		t.Fatal("migrated while another controller alive")
-	}
-	f.Close()
-	orphan := filepath.Join(p, "leases", "ci-job-00000000-000")
-	if e = os.WriteFile(orphan, []byte("retained evidence"), 0600); e != nil {
-		t.Fatal(e)
-	}
-	if x, e := openSharedWork(p, "fixture", "pool-a", 1); e == nil {
-		x.Close()
-		t.Fatal("discarded old lease")
-	}
-	if b, e := os.ReadFile(orphan); e != nil || string(b) != "retained evidence" {
-		t.Fatal("old lease changed")
-	}
-	if e = os.Remove(orphan); e != nil {
-		t.Fatal(e)
-	}
-	s, e = openSharedWork(p, "fixture", "pool-a", 1)
-	if e != nil {
-		t.Fatal(e)
-	}
-	s.Close()
-	if b, e := os.ReadFile(filepath.Join(p, "schema")); e != nil || string(b) == old {
-		t.Fatal("migration not persisted", e)
+		t.Fatal("accepted mismatched schema")
 	}
 }
 

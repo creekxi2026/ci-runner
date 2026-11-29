@@ -47,7 +47,7 @@ func TestCacheRuntime(t *testing.T) {
 				t.Fatal(e)
 			}
 			mounts := host["Mounts"].([]obj)
-			if len(mounts) != 4 || mounts[0]["Source"] != jobVolume(name) || mounts[2]["Source"] != c.volume || mounts[3]["ReadOnly"] != true {
+			if len(mounts) != 2 || mounts[0]["Source"] != c.volume || mounts[1]["ReadOnly"] != true {
 				t.Fatal("incorrect mounts")
 			}
 			marker := "/opt/ci-cache/go-build/" + f.owner

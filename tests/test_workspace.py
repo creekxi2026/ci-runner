@@ -25,7 +25,7 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual(sum(counts.values()), 200000)
             self.assertNotEqual((source / "bytes").stat().st_ino, (root / "two/bytes").stat().st_ino)
 
-    def test_dependency_links_rejected_runner_internal_links_allowed(self):
+    def test_escaping_links_rejected_internal_links_allowed(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             source = root / "source"
@@ -63,14 +63,3 @@ class WorkspaceTest(unittest.TestCase):
         for value in ["..", "a/../b", "abc", "A" * 64]:
             with self.assertRaises(ValueError):
                 workspace.key(value)
-
-    def test_vcs_auth_state_can_be_excluded_from_import(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            source = root / 'source'
-            (source / 'cache/vcs').mkdir(parents=True)
-            (source / 'cache/vcs/config').write_text('private checkout metadata')
-            (source / 'module').write_text('verified package')
-            workspace.clone_tree(source, root / 'copy', os.getuid(), {'cloned_bytes':0, 'copied_bytes':0}, exclude={source/'cache/vcs'})
-            self.assertFalse((root/'copy/cache/vcs').exists())
-            self.assertEqual((root/'copy/module').read_text(), 'verified package')

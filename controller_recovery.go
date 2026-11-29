@@ -47,10 +47,7 @@ func (f *fleet) resourceLabels(n string) obj {
 	l := f.labels()
 	l["ci-runner.job"] = n
 	l["ci-runner.idle-gate"] = "1"
-	l["ci-runner.storage"] = jobStorageSchema
-	if f.work != nil {
-		l["ci-runner.storage"] = sharedWorkSchema
-	}
+	l["ci-runner.storage"] = sharedWorkSchema
 	return l
 }
 func (f *fleet) state(n string) *jobState {
@@ -293,10 +290,6 @@ func (f *fleet) recover() error {
 	if err := docker("GET", "/networks"+query, nil, &networks); err != nil {
 		return err
 	}
-	var disks struct{ Volumes []diskVolume }
-	if err := docker("GET", "/volumes"+query, nil, &disks); err != nil {
-		return err
-	}
 	groups := map[string]*jobState{}
 	nets := map[string]string{}
 	get := func(n string) *jobState {
@@ -320,7 +313,7 @@ func (f *fleet) recover() error {
 			}
 			j := get(n)
 			j.shared = j.shared || c.Labels["ci-runner.storage"] == sharedWorkSchema
-			j.disk = j.disk || j.shared || c.Labels["ci-runner.storage"] == jobStorageSchema
+			j.disk = j.disk || j.shared
 			j.resources = append(j.resources, name)
 			if name == n {
 				j.gate = c.Labels["ci-runner.idle-gate"] == "1"
@@ -337,15 +330,9 @@ func (f *fleet) recover() error {
 		}
 		j := get(n)
 		j.shared = j.shared || net.Labels["ci-runner.storage"] == sharedWorkSchema
-		j.disk = j.disk || j.shared || net.Labels["ci-runner.storage"] == jobStorageSchema
+		j.disk = j.disk || j.shared
 		j.created = net.Created
 		nets[n] = net.Name
-	}
-	for _, v := range disks.Volumes {
-		n := v.Labels["ci-runner.job"]
-		if validJobName.MatchString(n) && f.ownsJobDisk(n, v) {
-			get(n).disk = true
-		}
 	}
 	if f.work != nil {
 		leases, err := f.work.owned()

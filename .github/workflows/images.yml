@@ -66,8 +66,7 @@ jobs:
               test ! -w /opt/go/bin/go
               test ! -w /usr/local/bin/node
             '
-          # Exercise the new image through the real controller's disk provisioner.
-          CI_DISK_INTEGRATION_IMAGE="$runner_ref" go test -run '^TestJobDiskRuntime$' -v
+          # Exercise the new image through the real controller's shared-work provisioner.
           bash scripts/check-shared-work-runtime.sh "$runner_ref"
           python3 scripts/promote_latest.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment
           python3 scripts/release_env.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment

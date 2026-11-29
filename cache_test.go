@@ -67,7 +67,7 @@ func TestCacheMountInitializationAndOwnership(t *testing.T) {
 	if !created || !initialized || !removed {
 		t.Fatal("incomplete initialization")
 	}
-	if len(host["Mounts"].([]obj)) != 2 || len(env) != 6 {
+	if len(host["Mounts"].([]obj)) != 2 || len(env) != 5 {
 		t.Fatalf("mount/env missing: %v %v", host, env)
 	}
 	mounts := host["Mounts"].([]obj)
@@ -137,6 +137,7 @@ func TestCacheOptInAndTrustBoundary(t *testing.T) {
 		{"", "", "", "", true},
 		{"off", "", "", "", true},
 		{"trusted-manual", "reviewed-main", "https://github.com/acme/repo", "private", true},
+		{"trusted", "local-orbstack", "https://github.com/acme/repo", "private", true},
 		{"trusted-manual", "", "https://github.com/acme/repo", "private", false},
 		{"shared", "main", "https://github.com/acme/repo", "private", false},
 		{"trusted-manual", "../main", "https://github.com/acme/repo", "private", false},
@@ -149,7 +150,10 @@ func TestCacheOptInAndTrustBoundary(t *testing.T) {
 	for _, event := range []string{"push", "pull_request", "pull_request_target", "schedule"} {
 		mixed, _ := allowedEvents("workflow_dispatch," + event)
 		if _, err := dependencyCacheConfig("trusted-manual", "reviewed-main", "https://github.com/acme/repo", "private", mixed); err == nil {
-			t.Errorf("allowed %s writable sharing", event)
+			t.Errorf("trusted-manual allowed %s writable sharing", event)
+		}
+		if _, err := dependencyCacheConfig("trusted", "local-orbstack", "https://github.com/acme/repo", "private", mixed); err != nil {
+			t.Errorf("trusted rejected %s on private fleet: %v", event, err)
 		}
 	}
 	a, _ := dependencyCacheConfig("trusted-manual", "main", "https://github.com/acme/repo", "private", events)
