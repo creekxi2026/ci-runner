@@ -4,16 +4,8 @@ on:
     paths:
       - Dockerfile
       - runner.sh
-      - retired_inputs_test.go
-      - tests/test_retired_inputs.py
-      - incremental_*.go
-      - git_cache.go
-      - git_cache_test.go
-      - git-cache.py
-      - tests/test_git_cache.py
       - go.mod
       - go.sum
-      - cleanup_journal.go
       - demand.go
       - start_resource_matrix_test.go
       - scale_failure_matrix_test.go
@@ -21,11 +13,19 @@ on:
       - controller_recovery.go
       - workspace.go
       - workspace-init.py
+      - shared_work.go
       - shared_work_runtime_test.go
+      - cache.go
+      - cache-init.py
+      - cache-env.sh
+      - cache-toolcache-init.sh
+      - tools.go
+      - tools-init.py
+      - egress.py
+      - firewall.sh
       - scripts/runtime_candidate.py
       - tests/test_runtime_candidate.py
       - compose.yaml
-      - examples/cache/**
       - cache-compatibility.json
       - toolcache-init.sh
       - tests/test_toolcache.py
@@ -67,16 +67,6 @@ jobs:
           go test -race ./...
           go vet ./...
           python3 -m unittest discover -s tests
-          python3 scripts/verify-setup-go-patch.py
-          node scripts/check-cache-timer.cjs
-          node scripts/check-setup-go-action.cjs
-      - name: Verify controller Git cache runtime
-        env:
-          SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          docker build --target controller --build-arg "SOURCE_REVISION=$SOURCE_REVISION" -t git-cache-controller:review .
-          docker run --rm --read-only --network none --entrypoint python3 git-cache-controller:review /opt/ci/git-cache.py --help
-          docker run --rm --read-only --network none --entrypoint git git-cache-controller:review --version
       - name: Select verified runner or build changed image inputs
         env:
           SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
@@ -98,17 +88,3 @@ jobs:
             '
           CI_DISK_INTEGRATION_IMAGE=runtime-candidate:review go test -run '^TestJobDiskRuntime$' -v
           bash scripts/check-shared-work-runtime.sh runtime-candidate:review
-          bash scripts/check-service-runtime.sh runtime-candidate:review
-
-      - name: Verify native Go cache reuse and source invalidation offline
-        run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o "$RUNNER_TEMP/native-cache-test"
-          # Go executes its generated test binary under TMPDIR; Docker tmpfs
-          # defaults to noexec. This applies only to the isolated test container.
-          docker run --rm --network none --read-only --user 0 \
-            --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
-            --security-opt no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m \
-            --mount "type=bind,src=$RUNNER_TEMP/native-cache-test,dst=/test,readonly" \
-            -e HOME=/tmp -e TMPDIR=/tmp -e CI_NATIVE_CACHE_TEST=1 \
-            --entrypoint /test runtime-candidate:review \
-            -test.run '^TestIncremental' -test.v -test.timeout=180s

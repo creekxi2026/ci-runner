@@ -42,7 +42,7 @@ func TestRecoveryAdoptsLiveCleansOrphanAndHonorsLifetime(t *testing.T) {
 			if !strings.Contains(r.URL.Query().Get("filters"), "ci-runner.owner=unit") {
 				t.Error("unscoped recovery")
 			}
-			json.NewEncoder(w).Encode([]obj{{"Names": []string{"/" + live}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/" + live + "-pg"}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/" + orphan + "-pg"}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/foreign"}, "Labels": obj{"ci-runner.owner": "other"}}})
+			json.NewEncoder(w).Encode([]obj{{"Names": []string{"/" + live}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/" + live + "-proxy"}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/" + orphan + "-proxy"}, "Labels": obj{"ci-runner.owner": "unit"}}, {"Names": []string{"/foreign"}, "Labels": obj{"ci-runner.owner": "other"}}})
 		case p == "/volumes":
 			io.WriteString(w, `{"Volumes":[]}`)
 		case p == "/networks":
@@ -60,11 +60,11 @@ func TestRecoveryAdoptsLiveCleansOrphanAndHonorsLifetime(t *testing.T) {
 	if _, ok := f.jobs[live]; !ok {
 		t.Fatal("live job not adopted")
 	}
-	if deleted["/containers/"+live] || deleted["/containers/"+live+"-pg"] {
+	if deleted["/containers/"+live] || deleted["/containers/"+live+"-proxy"] {
 		t.Fatal("recovery killed live work")
 	}
 	f.reap()
-	if !deleted["/containers/"+live] || !deleted["/containers/"+orphan+"-pg"] {
+	if !deleted["/containers/"+live] || !deleted["/containers/"+orphan+"-proxy"] {
 		t.Fatal("restart reset lifetime or failed orphan cleanup")
 	}
 	if deleted["/containers/foreign"] {
@@ -97,7 +97,7 @@ func TestIdleCancellationAndBusyGate(t *testing.T) {
 			f := &fleet{jobs: map[string]string{"idle": "idle-net"}, idle: 300 * time.Second, lifetime: time.Hour}
 			f.state("idle").gate = true
 			f.reap()
-			if !busy && deletes != 5 {
+			if !busy && deletes != 4 {
 				t.Fatalf("canceled preassignment runner not reclaimed: %d", deletes)
 			}
 			if busy && deletes != 0 {
@@ -142,7 +142,7 @@ func TestPartialCleanupRetriesAndRetainsSurvivor(t *testing.T) {
 	withEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
 			deleted[r.URL.Path]++
-			if fail && strings.Contains(r.URL.Path, "-pg") {
+			if fail && strings.Contains(r.URL.Path, "-proxy") {
 				w.WriteHeader(500)
 			} else {
 				w.WriteHeader(204)
@@ -158,7 +158,7 @@ func TestPartialCleanupRetriesAndRetainsSurvivor(t *testing.T) {
 	}
 	fail = false
 	f.reap()
-	if len(f.jobs) != 1 || f.jobs["busy"] == "" || deleted["/v1.47/containers/busy"] != 0 || deleted["/v1.47/containers/dead-pg"] != 2 {
+	if len(f.jobs) != 1 || f.jobs["busy"] == "" || deleted["/v1.47/containers/busy"] != 0 || deleted["/v1.47/containers/dead-proxy"] != 2 {
 		t.Fatal("partial cleanup did not resume independently")
 	}
 }
@@ -408,7 +408,7 @@ func TestJobHookProtectsIdleButNotAbsoluteLifetime(t *testing.T) {
 	}
 	j.created = time.Now().Add(-2 * time.Hour)
 	f.reap()
-	if deletes != 5 {
+	if deletes != 4 {
 		t.Fatal("job state bypassed hard lifetime")
 	}
 }

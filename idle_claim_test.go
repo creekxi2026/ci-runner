@@ -53,7 +53,7 @@ func TestIdleClaimAmbiguousCompletionRetriedWithoutNewMkdir(t *testing.T) {
 				t.Fatal("ambiguous running claim killed runner")
 			}
 			f.reap()
-			if deletes != 5 || creates != 1 {
+			if deletes != 4 || creates != 1 {
 				t.Fatalf("controller's successful claim stranded idle runner: deletes=%d mkdir=%d inspect=%d", deletes, creates, inspected)
 			}
 		})
@@ -109,7 +109,7 @@ func TestSchedulerAssignmentDoesNotPreventOfflineIdleCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.reap()
-	if deletes != 5 {
+	if deletes != 4 {
 		t.Fatalf("assignment without executing job hook stranded runner: deletes=%d", deletes)
 	}
 }

@@ -26,14 +26,11 @@ type jobState struct {
 	busy, cleaning, provisioning bool
 	resources                    []string
 	recovered                    bool
-	services                     map[string]*serviceTask
 	gate                         bool
 	disk                         bool
 	shared                       bool
 	diagnosticsCaptured          bool
-	cacheEvent                   *scaleset.JobStarted
-	cacheAttempted               bool
-	cleanupFinalizing            bool   // resources removed; release and evidence commits may need retry
+	cleanupFinalizing            bool   // resources removed; lease release may need retry
 	idleExec                     string // retained across ambiguous start/inspect responses
 }
 type messageProgress struct {
@@ -41,10 +38,7 @@ type messageProgress struct {
 }
 
 func jobName(n string) string {
-	if job := genericServiceJob(n); job != "" {
-		return job
-	}
-	for _, suffix := range []string{"-proxy", "-pg", "-fw", "-net"} {
+	for _, suffix := range []string{"-proxy", "-fw", "-net"} {
 		n = strings.TrimSuffix(n, suffix)
 	}
 	return n
@@ -93,11 +87,7 @@ func (f *fleet) cleanJob(n, network string, j *jobState) {
 		}
 		return
 	}
-	f.cancelServices(j)
-	if err := f.beginCleanupObservation(n); err != nil {
-		return
-	}
-	resources := []string{n, n + "-fw", n + "-pg", n + "-proxy"}
+	resources := []string{n, n + "-fw", n + "-proxy"}
 	if j.recovered {
 		resources = j.resources
 	}
@@ -112,10 +102,6 @@ func (f *fleet) cleanJob(n, network string, j *jobState) {
 			return
 		}
 	}
-	if err := f.removeServices(n); err != nil {
-		return
-	}
-	f.saveIncremental(n, j)
 	if j.disk {
 		if err := f.removeJobDisk(n); err != nil {
 			return
@@ -162,13 +148,22 @@ func (f *fleet) forgetCleanedJob(n string) {
 	f.changed()
 }
 
+func syncWorkDirectory(root *os.Root, path string) error {
+	d, e := root.Open(path)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 func (f *fleet) finalizeCleanup(n string) error {
 	if f.work != nil {
 		_, err := f.work.root.Lstat(f.work.leaseDir + "/" + n)
 		if errors.Is(err, os.ErrNotExist) {
 			// A previous release may have unlinked the lease but failed its
 			// directory sync. Absence alone does not finish that transaction.
-			if err = syncCleanupDirectory(f.work.root, f.work.leaseDir); err != nil {
+			if err = syncWorkDirectory(f.work.root, f.work.leaseDir); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -177,7 +172,7 @@ func (f *fleet) finalizeCleanup(n string) error {
 			return err
 		}
 	}
-	return f.finishCleanupObservation(n)
+	return nil
 }
 
 type containerState struct {
@@ -317,7 +312,7 @@ func (f *fleet) recover() error {
 		for _, alias := range c.Names {
 			name := strings.TrimPrefix(alias, "/")
 			n := jobName(name)
-			if !validJobName.MatchString(n) || (name != n && name != n+"-pg" && name != n+"-proxy" && name != n+"-fw") {
+			if !validJobName.MatchString(n) || (name != n && name != n+"-proxy" && name != n+"-fw") {
 				continue
 			}
 			if label := c.Labels["ci-runner.job"]; label != "" && label != n {
@@ -378,11 +373,6 @@ func (f *fleet) recover() error {
 		}
 	}
 	for n, j := range groups {
-		if f.services != nil && j.shared {
-			if _, err := f.readServiceIndex(n); err != nil {
-				j.cleaning = true
-			}
-		}
 		found := false
 		// Always delete the runner before any companions, including after partial cleanup.
 		for i, r := range j.resources {
@@ -422,30 +412,8 @@ func (f *fleet) recover() error {
 	return nil
 }
 func (f *fleet) maintain(ctx context.Context, interval time.Duration) {
-	workers, cancel := context.WithCancel(ctx)
-	var pending sync.WaitGroup
-	defer func() {
-		cancel()
-		pending.Wait()
-		for n := range f.snapshot() {
-			if j := f.state(n); j != nil {
-				j.mu.Lock()
-				f.cancelServices(j)
-				j.mu.Unlock()
-			}
-		}
-	}()
 	for {
 		f.reap()
-		for n := range f.snapshot() {
-			pending.Add(1)
-			go func() {
-				defer pending.Done()
-				if f.services != nil {
-					f.pollServices(workers, n)
-				}
-			}()
-		}
 		if !pause(ctx, interval) {
 			return
 		}
