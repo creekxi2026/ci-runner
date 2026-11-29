@@ -166,7 +166,7 @@ func TestProvisioningPayloadAndRedeliveryHardMax(t *testing.T) {
 	api := &fakeRunners{}
 	networks := map[string]string{}
 	created := 0
-	withJobDiskEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	withEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case strings.HasSuffix(p, "/containers/create"):
@@ -186,8 +186,8 @@ func TestProvisioningPayloadAndRedeliveryHardMax(t *testing.T) {
 				if v.HostConfig["ReadonlyRootfs"] != true {
 					t.Error("runner root filesystem is unbounded writable storage")
 				}
-				if v.HostConfig["Tmpfs"] != nil || len(v.HostConfig["Mounts"].([]any)) != 2 {
-					t.Error("runner must use its private disk subdirectories")
+				if v.HostConfig["Tmpfs"] != nil {
+					t.Error("runner must not use unbounded tmpfs")
 				}
 				if v.HostConfig["Memory"].(float64) != 4*1024*1024*1024 {
 					t.Error("runner memory must remain bounded at the 4 GiB budget")
@@ -224,7 +224,7 @@ func TestProvisioningPayloadAndRedeliveryHardMax(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if api.generated != 3 || len(f.jobs) != 3 || created != 12 {
+	if api.generated != 3 || len(f.jobs) != 3 || created != 9 {
 		t.Fatalf("overprovision: JIT=%d jobs=%d creates=%d", api.generated, len(f.jobs), created)
 	}
 	if err := f.start(context.Background()); err == nil {
@@ -310,7 +310,7 @@ func TestAmbiguousReadyFailureDoesNotKillPotentiallyBusyRunner(t *testing.T) {
 	api := &fakeRunners{}
 	networks := map[string]string{}
 	deletes := 0
-	withJobDiskEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	withEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case strings.HasSuffix(p, "/containers/create"):
@@ -441,7 +441,7 @@ func TestPartialMessageRetryDoesNotReplaceAlreadyCompletedCapacity(t *testing.T)
 	networks := map[string]string{}
 	creates := 0
 	fail := true
-	withJobDiskEngine(t, func(w http.ResponseWriter, r *http.Request) {
+	withEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case p == "/v1.47/networks/create":

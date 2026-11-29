@@ -11,17 +11,18 @@ import (
 
 type dependencyCache struct{ volume, owner, repository, lane string }
 
-// Dispatch metadata is not source attestation; opt-in is restricted to a
-// dedicated operator-audited manual-only fleet, never a mixed-event fleet.
+// Opt-in persistent dependency cache (Go, npm, pip, Jest).
+// Use "trusted-manual" for workflow_dispatch-only pools, or "trusted" for
+// personal/private fleets that share cache across push/PR/manual events.
 func dependencyCacheConfig(mode, lane, repository, owner string, events map[string]bool, names ...string) (*dependencyCache, error) {
 	if mode == "" || mode == "off" {
 		return nil, nil
 	}
-	if mode != "trusted-manual" || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(lane) || owner == "" {
-		return nil, fmt.Errorf("dependency cache requires trusted-manual mode, explicit trust lane and deployment")
+	if (mode != "trusted-manual" && mode != "trusted") || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(lane) || owner == "" {
+		return nil, fmt.Errorf("dependency cache requires trusted or trusted-manual mode, explicit trust lane and deployment")
 	}
-	if len(events) != 1 || !events["workflow_dispatch"] {
-		return nil, fmt.Errorf("dependency cache requires workflow_dispatch-only fleet")
+	if mode == "trusted-manual" && (len(events) != 1 || !events["workflow_dispatch"]) {
+		return nil, fmt.Errorf("dependency cache trusted-manual mode requires workflow_dispatch-only fleet")
 	}
 	u, err := url.Parse(repository)
 	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !regexp.MustCompile(`^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(u.Path) {
@@ -98,7 +99,7 @@ func (f *fleet) prepareDependencyCache(ctx context.Context, job string, host obj
 		{"Type": "volume", "Source": c.volume, "Target": "/opt/ci-cache", "ReadOnly": false, "VolumeOptions": obj{"NoCopy": true, "Subpath": "data"}},
 		{"Type": "volume", "Source": c.volume, "Target": "/opt/ci-tools", "ReadOnly": true, "VolumeOptions": obj{"NoCopy": true, "Subpath": "data/tools"}},
 	}...)
-	return append(env, "npm_config_cache=/home/runner/.npm", "PIP_CACHE_DIR=/opt/ci-cache/pip", "GOMODCACHE=/opt/ci-cache/gomod", "CI_DEPENDENCY_CACHE=1", "CI_CACHE_ABI=ubuntu24-038394a"), nil
+	return append(env, "npm_config_cache=/home/runner/.npm", "PIP_CACHE_DIR=/opt/ci-cache/pip", "GOMODCACHE=/opt/ci-cache/gomod", "CI_DEPENDENCY_CACHE=1"), nil
 }
 
 func (c *dependencyCache) labels() obj {

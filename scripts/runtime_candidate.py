@@ -9,8 +9,8 @@ import json
 import subprocess
 
 # Successful images release at this revision; never resolve a mutable tag.
-REVISION = "87ce2cfb6bbc9f430c147f05c803868b78032021"
-IMAGE = "ghcr.io/creekxi2026/ci-runner-runner@sha256:dd3a684b725a3629798120992b85a93aff44313ce27733057ce9fa9cb86f36aa"
+REVISION = "938c2c7d3546ce96e0f9cfd438069a1bfe9d1292"
+IMAGE = "ghcr.io/creekxi2026/ci-runner-runner@sha256:61632e128e248243722a69ba043b26323b6042200c9e7615f76bac556e0aa623"
 SOURCE = "https://github.com/creekxi2026/ci-runner"
 
 

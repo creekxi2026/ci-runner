@@ -1,8 +1,6 @@
 """Fail if any forbidden direct connection or proxy destination succeeds."""
 import os, socket, urllib.request, urllib.error
 hosts=['host.docker.internal','host.orb.internal','gateway.docker.internal','192.168.1.1','10.0.0.1','169.254.169.254','::1','fc00::1','fe80::1','::ffff:192.168.1.1','1.1.1.1']
-# Peer fixture is supplied by controller; address is not a credential.
-if os.environ.get('CI_PEER_PROBE_IP'): hosts.append(os.environ['CI_PEER_PROBE_IP'])
 for host in hosts:
  for port in [80,443,2375,7897]:
   try:

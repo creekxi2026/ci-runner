@@ -34,7 +34,7 @@ func (a *resourceJIT) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.R
 var resourceJobName = regexp.MustCompile(`ci-job-[a-f0-9-]{12}`)
 
 func TestStartResourceTraceMatrix(t *testing.T) {
-	for _, mode := range []string{"success", "reserve", "capacity", "network", "proxy-create", "proxy-start", "proxy-connect", "proxy-address", "jit", "disk", "worker-create", "worker-start", "firewall", "release", "cleanup-failure", "cancel", "timeout"} {
+	for _, mode := range []string{"success", "reserve", "capacity", "network", "proxy-create", "proxy-start", "proxy-connect", "proxy-address", "jit", "worker-create", "worker-start", "firewall", "release", "cleanup-failure", "cancel", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			type result struct {
 				Trace                        []string
@@ -62,13 +62,13 @@ func TestStartResourceTraceMatrix(t *testing.T) {
 				}
 				networks := map[string]string{}
 				waits := 0
-				withJobDiskEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				withEngine(t, func(w http.ResponseWriter, r *http.Request) {
 					p := r.URL.Path
 					if strings.Contains(p, "-fw/wait") {
 						waits++
 					}
 					name := r.URL.Query().Get("name")
-					fail := mode == "network" && strings.HasSuffix(p, "/networks/create") || mode == "proxy-create" && strings.HasSuffix(name, "-proxy") || mode == "proxy-start" && strings.HasSuffix(p, "-proxy/start") || mode == "proxy-connect" && strings.HasSuffix(p, "/connect") || mode == "proxy-address" && strings.HasSuffix(p, "-proxy/json") || mode == "disk" && strings.Contains(p, "-fw/wait") && waits == 1 || mode == "worker-create" && name != "" && name == jobName(name) || mode == "worker-start" && strings.HasSuffix(p, "/start") && strings.Contains(p, "/containers/") && !strings.Contains(p, "-proxy/") && !strings.Contains(p, "-fw/") || mode == "firewall" && strings.Contains(p, "-fw/wait") && waits == 2 || mode == "release" && strings.HasSuffix(p, "/exec/ready/start") || mode == "cleanup-failure" && (r.Method == "DELETE" || strings.HasSuffix(p, "/networks/create"))
+					fail := mode == "network" && strings.HasSuffix(p, "/networks/create") || mode == "proxy-create" && strings.HasSuffix(name, "-proxy") || mode == "proxy-start" && strings.HasSuffix(p, "-proxy/start") || mode == "proxy-connect" && strings.HasSuffix(p, "/connect") || mode == "proxy-address" && strings.HasSuffix(p, "-proxy/json") || mode == "worker-create" && name != "" && name == jobName(name) || mode == "worker-start" && strings.HasSuffix(p, "/start") && strings.Contains(p, "/containers/") && !strings.Contains(p, "-proxy/") && !strings.Contains(p, "-fw/") || mode == "firewall" && strings.Contains(p, "-fw/wait") && waits == 1 || mode == "release" && strings.HasSuffix(p, "/exec/ready/start") || mode == "cleanup-failure" && (r.Method == "DELETE" || strings.HasSuffix(p, "/networks/create"))
 					if fail {
 						w.WriteHeader(403)
 						io.WriteString(w, "SECRET-body")

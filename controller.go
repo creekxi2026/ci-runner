@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -73,7 +72,6 @@ type fleet struct {
 	proxyEnv             []string
 	allowedEvents        map[string]bool
 	cache                *dependencyCache
-	seed, toolsSeed      string
 	work                 *sharedWork
 	jobs                 map[string]string
 	scaleMu              sync.Mutex
@@ -192,7 +190,7 @@ func (f *fleet) start(ctx context.Context) (err error) {
 		return err
 	}
 	proxyURL := "http://" + proxy + ":3128"
-	env := []string{"ACTIONS_RUNNER_INPUT_JITCONFIG=" + jit.EncodedJITConfig, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL, "HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "no_proxy=localhost,127.0.0.1", "NO_PROXY=localhost,127.0.0.1", "CI_RUNNER_IMAGE=" + f.image, "CI_TOOLS_SEED=" + f.toolsSeed}
+	env := []string{"ACTIONS_RUNNER_INPUT_JITCONFIG=" + jit.EncodedJITConfig, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL, "HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "no_proxy=localhost,127.0.0.1", "NO_PROXY=localhost,127.0.0.1", "CI_RUNNER_IMAGE=" + f.image}
 	h := secure()
 	// Listener is not an init: orphaned job descendants must be reaped after
 	// cancellation/timeout, even when their original parent has already exited.
@@ -204,12 +202,6 @@ func (f *fleet) start(ctx context.Context) (err error) {
 		return err
 	}
 	if err = f.prepareWorkspace(ctx, name); err != nil {
-		return err
-	}
-	if f.seed != "" {
-		env = append(env, "CI_DEPENDENCY_SEED="+f.seed)
-	}
-	if err = f.mountTools(h); err != nil {
 		return err
 	}
 	env, err = f.prepareDependencyCache(ctx, name, h, env)
@@ -367,14 +359,6 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	toolsSeed := os.Getenv("TOOLS_SEED")
-	if toolsSeed != "" && (cache != nil || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(toolsSeed)) {
-		return fmt.Errorf("tools seed requires exact SHA256 and shared writable cache off")
-	}
-	seed := os.Getenv("DEPENDENCY_CACHE_SEED")
-	if seed != "" && (cache != nil || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(seed)) {
-		return fmt.Errorf("dependency seed requires exact SHA256 and shared writable cache off")
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	token, err := os.ReadFile("/run/secrets/github_token")
@@ -401,7 +385,7 @@ func run() (err error) {
 		return err
 	}
 	proxyEnv = append(proxyEnv, dohEnv...)
-	f := &fleet{maxJobs: maxJobs, cache: cache, seed: seed, toolsSeed: toolsSeed, client: c, allowedEvents: events, proxyEnv: proxyEnv, image: runnerImage, netout: os.Getenv("EGRESS_NETWORK"), owner: os.Getenv("DEPLOYMENT_ID"), jobs: map[string]string{}, unregister: true}
+	f := &fleet{maxJobs: maxJobs, cache: cache, client: c, allowedEvents: events, proxyEnv: proxyEnv, image: runnerImage, netout: os.Getenv("EGRESS_NETWORK"), owner: os.Getenv("DEPLOYMENT_ID"), jobs: map[string]string{}, unregister: true}
 	if f.owner == "" {
 		return fmt.Errorf("DEPLOYMENT_ID required")
 	}

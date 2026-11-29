@@ -3,6 +3,7 @@ package main
 // One disk volume is shared by controllers, never by job roots.
 // Each pool has an exclusive owner and independent durable admission records.
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,9 +276,30 @@ func (s *sharedWork) release(n string) error {
 		return d.Sync()
 	})
 }
+type diskVolume struct {
+	Name, Driver string
+	Labels       map[string]string
+	Options      map[string]string
+}
+
 func (f *fleet) diskMount(n, sub, target string) obj {
-	if j := f.state(n); f.work != nil && j != nil && j.shared {
-		return obj{"Type": "volume", "Source": f.work.volume, "Target": target, "VolumeOptions": obj{"NoCopy": true, "Subpath": "jobs/" + n + "/" + sub}}
+	return obj{"Type": "volume", "Source": f.work.volume, "Target": target, "VolumeOptions": obj{"NoCopy": true, "Subpath": "jobs/" + n + "/" + sub}}
+}
+
+func (f *fleet) prepareJobDisk(_ context.Context, n string, host obj) error {
+	if f.work == nil {
+		return nil
 	}
-	return jobDiskMount(n, sub, target)
+	if err := f.work.prepare(n); err != nil {
+		return err
+	}
+	host["Mounts"] = []obj{f.diskMount(n, "home", "/home/runner"), f.diskMount(n, "tmp", "/tmp")}
+	return nil
+}
+
+func (f *fleet) removeJobDisk(n string) error {
+	if f.work == nil {
+		return nil
+	}
+	return f.work.removeData(n)
 }

@@ -32,9 +32,9 @@ RUN curl -fsSL https://github.com/actions/runner/releases/download/v2.337.0/acti
 COPY --from=build /usr/local/go /opt/go
 ENV PATH="/opt/go/bin:${PATH}"
 ENV GOPROXY=https://goproxy.cn GOSUMDB=sum.golang.org
-COPY egress.py firewall.sh runner.sh toolcache-init.sh cache-init.py job-disk-init.py /opt/ci/
+COPY egress.py firewall.sh runner.sh toolcache-init.sh cache-init.py /opt/ci/
 COPY cache-env.sh cache-toolcache-init.sh /opt/ci/
-COPY workspace-init.py tools-init.py cache-compatibility.json /opt/ci/
+COPY workspace-init.py /opt/ci/
 RUN chmod 755 /opt/ci/*.sh
 WORKDIR /home/runner
 USER runner
