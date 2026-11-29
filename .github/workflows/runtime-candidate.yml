@@ -82,5 +82,7 @@ jobs:
               test -f /tmp/toolcache/node/24.14.0/arm64.complete
               test "$(readlink /tmp/toolcache/go/1.26.9/arm64)" = /opt/go
               test ! -w /opt/go/bin/go
+              /usr/lib/postgresql/17/bin/postgres --version | grep -q "(PostgreSQL) 17\."
+              /usr/lib/postgresql/17/bin/initdb -D /tmp/pg-probe -A trust >/dev/null
             '
           bash scripts/check-shared-work-runtime.sh runtime-candidate:review
