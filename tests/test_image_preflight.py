@@ -47,6 +47,7 @@ class ImagePreflightTests(unittest.TestCase):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         for content in [dockerfile.replace('@sha256:', '@sha512:', 1),
                         dockerfile.replace('https://snapshot.ubuntu.com', 'https://private.example'),
+                        dockerfile.replace('https://apt.postgresql.org', 'https://private.example'),
                         dockerfile.replace('check-valid-until=no', 'trusted=yes', 1)]:
             with self.subTest(content=content[:50]), self.assertRaises(ValueError):
                 p.inputs(content)
@@ -54,8 +55,9 @@ class ImagePreflightTests(unittest.TestCase):
     def test_current_inputs_include_each_snapshot_and_base(self):
         targets = p.inputs((ROOT / 'Dockerfile').read_text())
         self.assertEqual(sum(kind == 'manifest' for kind, _ in targets), 4)
-        self.assertEqual(sum(kind == 'snapshot' for kind, _ in targets), 3)
+        self.assertEqual(sum(kind == 'snapshot' for kind, _ in targets), 4)
         self.assertTrue(any('/dists/noble-security/InRelease' in url for _, url in targets))
+        self.assertTrue(any('/dists/noble-pgdg/InRelease' in url for _, url in targets))
 
 
 if __name__ == '__main__':

@@ -17,14 +17,20 @@ def inputs(dockerfile):
     if not images or any(not re.fullmatch(r'[a-z0-9./:_-]+@sha256:[a-f0-9]{64}', i)
                          for i in images):
         raise ValueError('every external FROM must be digest pinned')
-    sources = re.findall(r"'deb \[check-valid-until=no\] (https://[^ ]+) ([a-z-]+) [^']+'", dockerfile)
+    sources = re.findall(
+        r"'deb \[(check-valid-until=no|signed-by=/usr/share/postgresql-common/pgdg/apt\.postgresql\.org\.asc)\] (https://[^ ]+) ([a-z-]+) [^']+'",
+        dockerfile,
+    )
     # Fail closed if Dockerfile source syntax changes: do not silently omit it.
     if not sources or len(sources) != dockerfile.count("'deb "):
         raise ValueError('unsupported or missing snapshot source declaration')
     urls = []
-    for base, suite in sources:
-        if not re.fullmatch(r'https://snapshot\.(?:ubuntu\.com/ubuntu|debian\.org/archive/(?:debian|debian-security))/[0-9]{8}T[0-9]{6}Z/', base):
-            raise ValueError('snapshot must be an explicit fixed HTTPS input')
+    for option, base, suite in sources:
+        if option == 'check-valid-until=no':
+            if not re.fullmatch(r'https://snapshot\.(?:ubuntu\.com/ubuntu|debian\.org/archive/(?:debian|debian-security))/[0-9]{8}T[0-9]{6}Z/', base):
+                raise ValueError('snapshot must be an explicit fixed HTTPS input')
+        elif base != 'https://apt.postgresql.org/pub/repos/apt/':
+            raise ValueError('signed APT source must be an explicit fixed HTTPS input')
         urls.append(base + 'dists/' + suite + '/InRelease')
     return [('manifest', i) for i in dict.fromkeys(images)] + [('snapshot', u) for u in dict.fromkeys(urls)]
 

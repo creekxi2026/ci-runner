@@ -22,6 +22,14 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sourc
  'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble-security main universe' > /etc/apt/sources.list \
  && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq lsb-release python3 python3-venv python3-pip iptables libicu74 libssl3t64 libkrb5-3 zlib1g build-essential gh rsync && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1001 -s /bin/bash runner
+RUN install -d /usr/share/postgresql-common/pgdg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+ && printf '%s  %s\n' 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc | sha256sum -c - \
+ && printf '%s\n' \
+ 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 \
+ && pg_dropcluster 17 main \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
@@ -30,7 +38,7 @@ RUN curl -fsSL https://github.com/actions/runner/releases/download/v2.337.0/acti
  && printf '%s  %s\n' 9b1dc70626422526e3c94767cf024896beb15da5342a3f4819bf2feac13e0393 /runner.tar.gz | sha256sum -c - \
  && tar -xzf /runner.tar.gz && rm /runner.tar.gz && chown -R runner:runner /home/runner /opt/actions-runner
 COPY --from=build /usr/local/go /opt/go
-ENV PATH="/opt/go/bin:${PATH}"
+ENV PATH="/opt/go/bin:/usr/lib/postgresql/17/bin:${PATH}"
 ENV GOPROXY=https://goproxy.cn GOSUMDB=sum.golang.org
 COPY egress.py firewall.sh runner.sh toolcache-init.sh cache-init.py /opt/ci/
 COPY cache-env.sh cache-toolcache-init.sh /opt/ci/
