@@ -11,6 +11,7 @@ on:
       - scale_failure_matrix_test.go
       - controller.go
       - controller_recovery.go
+      - availability.go
       - workspace.go
       - workspace-init.py
       - shared_work.go

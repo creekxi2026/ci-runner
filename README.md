@@ -46,6 +46,7 @@ Use your `SCALE_SET_NAME` in `runs-on`.
 | `DEPENDENCY_CACHE_VOLUME` | `ci-deps-linux-arm64-cache` | Persistent Docker volume name for shared dependency caches. |
 | `PUBLIC_EGRESS_UPSTREAM_PROXY` | *(empty)* | Optional credential-free HTTP proxy for per-job public egress. |
 | `PUBLIC_EGRESS_DOH_URL` | *(empty)* | Optional HTTPS JSON DNS resolver for per-job public egress. |
+| `AVAILABILITY_VARIABLE` | *(empty)* | Optional GitHub repository Actions variable (e.g. `PRIVATE_RUNNER_ONLINE`) synced to `true`/`false` on session start/stop for single-job workflow fallback. |
 
 ## Dependency cache layout
 
