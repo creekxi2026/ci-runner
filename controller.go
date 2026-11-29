@@ -365,7 +365,12 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	c, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{GitHubConfigURL: os.Getenv("GITHUB_CONFIG_URL"), PersonalAccessToken: string(bytes.TrimSpace(token))})
+	tokenStr := string(bytes.TrimSpace(token))
+	avail, err := newAvailabilitySync(os.Getenv("GITHUB_CONFIG_URL"), os.Getenv("AVAILABILITY_VARIABLE"), tokenStr)
+	if err != nil {
+		return err
+	}
+	c, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{GitHubConfigURL: os.Getenv("GITHUB_CONFIG_URL"), PersonalAccessToken: tokenStr})
 	if err != nil {
 		return err
 	}
@@ -428,9 +433,11 @@ func run() (err error) {
 		defer func() {
 			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
+			avail.set(closeCtx, false)
 			_ = session.Close(closeCtx)
 		}()
 		f.session = session
+		avail.set(ctx, true)
 		return f.listen(ctx, time.Second)
 	})
 	log.Print("shutdown: scheduling stopped; draining until jobs exit or reach lifetime")
