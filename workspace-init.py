@@ -14,10 +14,12 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import time
 
 FICLONE = 0x40049409
 KEY = re.compile(r"^[a-f0-9]{64}$")
 FALLBACK = {errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL}
+TEMPLATE_MAX_AGE_SECONDS = 7 * 86400
 
 
 def key(value):
@@ -114,12 +116,31 @@ def publish(root, kind, identity, build):
     return target
 
 
+def prune_old_templates(root, keep_identity, max_age_seconds=TEMPLATE_MAX_AGE_SECONDS, now=None):
+    parent = root / "runner"
+    if not parent.is_dir():
+        return []
+    cutoff = (time.time() if now is None else now) - max_age_seconds
+    removed = []
+    for entry in sorted(parent.iterdir()):
+        if entry.name == keep_identity or entry.is_symlink():
+            continue
+        if not KEY.fullmatch(entry.name) or not entry.is_dir():
+            continue
+        if entry.lstat().st_mtime < cutoff:
+            shutil.rmtree(entry)
+            removed.append(entry.name)
+    return removed
+
+
 def prepare(args, root, counts):
     def runner(staging):
         source = Path(args.runner_source)
         clone_tree(source, staging / "files", 0, counts, link_root=source)
         return {"source": "immutable runner image", "files": manifest(staging / "files")}
     template = publish(root, "runner", args.image_id, runner)
+    os.utime(template, None)
+    prune_old_templates(root, args.image_id)
     home = Path(args.home)
     if any(home.iterdir()):
         raise ValueError("job home must be empty before initialization")

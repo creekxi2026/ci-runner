@@ -44,7 +44,7 @@ func TestCacheMountInitializationAndOwnership(t *testing.T) {
 			if len(caps) != 3 || caps[0] != "CHOWN" || caps[1] != "DAC_OVERRIDE" || caps[2] != "FOWNER" {
 				t.Error("initializer must retain FOWNER to chmod directories after ownership changes")
 			}
-			if !reflect.DeepEqual(b["Cmd"], []any{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}) {
+			if !reflect.DeepEqual(b["Cmd"], []any{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume", "--prune"}) {
 				t.Fatalf("wrong initializer: %v", b["Cmd"])
 			}
 			initialized = true
@@ -169,6 +169,31 @@ func TestCacheOptInAndTrustBoundary(t *testing.T) {
 	}
 	if a.labels()["ci-runner.job"] != nil || a.labels()["ci-runner.owner"] != nil {
 		t.Fatal("cache matches janitor resources")
+	}
+}
+
+func TestCacheSkipsPruneWhenSiblingJobActive(t *testing.T) {
+	events, _ := allowedEvents("workflow_dispatch,push")
+	c, _ := dependencyCacheConfig("trusted", "local", "https://github.com/acme/repo", "private", events)
+	f := &fleet{cache: c, owner: "private", image: "runner", jobs: map[string]string{"job-1": "net-1", "job-2": "net-2"}}
+	var cmd []any
+	withDockerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1.47/volumes/"):
+			json.NewEncoder(w).Encode(obj{"Name": c.volume, "Labels": c.labels(), "Driver": "local", "Options": obj{}})
+		case r.URL.Path == "/v1.47/containers/create":
+			var b obj
+			json.NewDecoder(r.Body).Decode(&b)
+			cmd = b["Cmd"].([]any)
+		case strings.HasSuffix(r.URL.Path, "/wait"):
+			json.NewEncoder(w).Encode(obj{"StatusCode": 0})
+		}
+	})
+	if _, err := f.prepareDependencyCache(context.Background(), "job-2", secure(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cmd, []any{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}) {
+		t.Fatalf("prune should be skipped while sibling job is active: %v", cmd)
 	}
 }
 
