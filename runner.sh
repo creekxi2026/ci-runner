@@ -1,10 +1,5 @@
 #!/bin/sh
 set -eu
-# Old protected-input pools must migrate explicitly, never run ungated.
-if [ -n "${CI_JOB_INPUTS:-}${CI_JOB_INTAKE:-}${CI_INTAKE_BOOTSTRAP_FD:-}${CI_INTAKE_DIAGNOSTICS:-}" ]; then
- echo 'Retired job-input configuration: drain and migrate this pool before upgrading' >&2
- exit 1
-fi
 n=0
 while [ ! -e /tmp/ci-network-ready ]; do
  n=$((n+1)); [ "$n" -lt 120 ] || exit 1

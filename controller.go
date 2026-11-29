@@ -72,11 +72,7 @@ type fleet struct {
 	image, netout, owner string
 	proxyEnv             []string
 	allowedEvents        map[string]bool
-	services             *serviceManager
-	cleanupLog           *cleanupJournal
 	cache                *dependencyCache
-	incremental          *incrementalCache
-	gitCache             *gitObjectCache
 	seed, toolsSeed      string
 	work                 *sharedWork
 	jobs                 map[string]string
@@ -207,17 +203,7 @@ func (f *fleet) start(ctx context.Context) (err error) {
 	if err = f.prepareJobDisk(ctx, name, h); err != nil {
 		return err
 	}
-	if f.services != nil {
-		if _, err = f.prepareServices(name, h); err != nil {
-			return err
-		}
-		env = append(env, "CI_SERVICES_FILE="+serviceMount+"/index.json", "CI_SERVICES_FINGERPRINT="+f.services.Fingerprint)
-	}
 	if err = f.prepareWorkspace(ctx, name); err != nil {
-		return err
-	}
-	f.restoreIncremental(ctx, name)
-	if err = f.prepareGitObjects(ctx, name); err != nil {
 		return err
 	}
 	if f.seed != "" {
@@ -309,35 +295,14 @@ func (f *fleet) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) 
 	// has run user code. Only the atomic job-start hook arbitrates idle cleanup.
 	for _, event := range msg.JobStartedMessages {
 		if event != nil {
-			if recorded, err := f.recordUnaddressableEvent(event.RunnerName, "started", event); recorded {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if err := f.observeScheduler(event.RunnerName, event.RunnerID, event.JobMessageBase, ""); err != nil {
-				return err
-			}
+			f.changed()
 		}
-		f.changed()
-		f.cacheJobEvent(event)
 	}
 	for _, event := range msg.JobCompletedMessages {
 		if event == nil {
 			continue
 		}
-		if recorded, err := f.recordUnaddressableEvent(event.RunnerName, "completed", event); recorded {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if err := f.observeScheduler(event.RunnerName, event.RunnerID, event.JobMessageBase, event.Result); err != nil {
-			return err
-		}
-		assigned := &scaleset.JobStarted{RunnerID: event.RunnerID, RunnerName: event.RunnerName, JobMessageBase: event.JobMessageBase}
 		f.changed()
-		f.cacheJobEvent(assigned)
 		if n, ok := f.snapshot()[event.RunnerName]; ok {
 			f.cleanup(event.RunnerName, n)
 			if _, pending := f.snapshot()[event.RunnerName]; pending {
@@ -390,13 +355,6 @@ func ensureScaleSet(ctx context.Context, c scaleSets, name string) (*scaleset.Ru
 }
 
 func run() (err error) {
-	// Refuse retired policy before touching credentials, Docker or GitHub.
-	if os.Getenv("JOB_INPUT_POLICY_FILE") != "" {
-		return fmt.Errorf("JOB_INPUT_POLICY_FILE is retired; drain and migrate the protected pool before upgrading")
-	}
-	if os.Getenv("CI_DIAGNOSTIC_PROFILE") != "" || os.Getenv("CI_DIAGNOSTIC_OWNER_UID") != "" {
-		return fmt.Errorf("custom stage diagnostics are retired; remove their private profile before upgrading")
-	}
 	maxJobs, err := poolJobLimit(os.Getenv("RUNNER_MAX_JOBS"))
 	if err != nil {
 		return err
@@ -447,10 +405,6 @@ func run() (err error) {
 	if f.owner == "" {
 		return fmt.Errorf("DEPLOYMENT_ID required")
 	}
-	f.services, err = loadServices(ctx, os.Getenv("SERVICES_CATALOG_FILE"), os.Getenv("SERVICES_POLICY_FILE"), controllerImage, runnerImage, toolsSeed, seed)
-	if err != nil {
-		return err
-	}
 	f.idle, f.lifetime, err = timeoutConfig()
 	if err != nil {
 		return err
@@ -463,32 +417,10 @@ func run() (err error) {
 	if err = f.verifyWorkMount(ctx); err != nil {
 		return err
 	}
-	if mode := os.Getenv("JOB_CLEANUP_JOURNAL"); mode != "" && mode != "off" {
-		if mode != "on" {
-			return fmt.Errorf("JOB_CLEANUP_JOURNAL must be on or off")
-		}
-		f.cleanupLog, err = openCleanupJournal(f.work, 0)
-		if err != nil {
-			return err
-		}
-		defer f.cleanupLog.root.Close()
-	}
-	if err = f.openIncrementalCache(ctx, os.Getenv("INCREMENTAL_CACHE_POLICY_FILE"), string(bytes.TrimSpace(token)), os.Getenv("GITHUB_CONFIG_URL")); err != nil {
-		return err
-	}
-	if f.incremental != nil {
-		defer f.incremental.root.Close()
-	}
-	if err = f.openGitObjectCache(ctx, os.Getenv("GIT_OBJECT_CACHE_MODE"), string(bytes.TrimSpace(token)), os.Getenv("GITHUB_CONFIG_URL"), os.Getenv("GIT_OBJECT_CACHE_REFS")); err != nil {
-		return err
-	}
 	f.changes = make(chan struct{}, 1)
 	f.demandSource = scaleSetDemand(c, os.Getenv("SCALE_SET_NAME"), func() int { _, id := f.api(); return id })
 	// Recovery and the local janitor start before registration/session acquisition.
 	if err = f.recover(); err != nil {
-		return err
-	}
-	if err = f.recoverCleanupObservations(); err != nil {
 		return err
 	}
 	localCtx, stopLocal := context.WithCancel(context.Background())

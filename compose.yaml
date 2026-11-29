@@ -9,25 +9,19 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     security_opt: [no-new-privileges:true]
-    mem_limit: 1g
+    mem_limit: 256m
     cpus: 0.5
     pids_limit: 128
     environment:
-      JOB_INPUT_POLICY_FILE: ${JOB_INPUT_POLICY_FILE:-}
       GITHUB_CONFIG_URL: ${GITHUB_CONFIG_URL:?Set repository URL}
       SCALE_SET_NAME: ${SCALE_SET_NAME:-ci-mac-arm64-smoke}
       RUNNER_IMAGE: ${RUNNER_IMAGE:?Set digest-pinned RUNNER_IMAGE from the same deployment artifact}
       IMAGE_REVISION: ${IMAGE_REVISION:?Set source revision from the deployment artifact}
       CONTROLLER_IMAGE: ${CONTROLLER_IMAGE}
-      SERVICES_CATALOG_FILE: /etc/ci-services/catalog.json
-      SERVICES_POLICY_FILE: /etc/ci-services/policy.json
       RUNNER_MAX_JOBS: ${RUNNER_MAX_JOBS:-3}
       RUNNER_IDLE_TIMEOUT_SECONDS: ${RUNNER_IDLE_TIMEOUT_SECONDS:-300}
       RUNNER_MAX_LIFETIME_SECONDS: ${RUNNER_MAX_LIFETIME_SECONDS:-3600}
       RUNNER_ALLOWED_EVENTS: ${RUNNER_ALLOWED_EVENTS:-workflow_dispatch}
-      INCREMENTAL_CACHE_POLICY_FILE: ${INCREMENTAL_CACHE_POLICY_FILE:-}
-      GIT_OBJECT_CACHE_MODE: ${GIT_OBJECT_CACHE_MODE:-auto}
-      GIT_OBJECT_CACHE_REFS: ${GIT_OBJECT_CACHE_REFS:-refs/heads/main}
       DEPENDENCY_CACHE_MODE: ${DEPENDENCY_CACHE_MODE:-off}
       TOOLS_SEED: ${TOOLS_SEED:-}
       DEPENDENCY_CACHE_SEED: ${DEPENDENCY_CACHE_SEED:-}
@@ -46,8 +40,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - job_work:/var/lib/ci-runner/work
-      - dependency_cache:/var/lib/ci-runner/cache
-      - ${SERVICES_CONFIG_DIR:?Set reviewed service catalog/policy directory}:/etc/ci-services:ro
     networks: [egress]
     logging:
       driver: json-file
@@ -61,8 +53,4 @@ secrets:
 volumes:
   job_work:
     name: ci-work-linux-arm64
-    external: true
-
-  dependency_cache:
-    name: ci-deps-linux-arm64-cache
     external: true

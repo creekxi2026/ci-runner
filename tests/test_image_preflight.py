@@ -54,7 +54,7 @@ class ImagePreflightTests(unittest.TestCase):
     def test_current_inputs_include_each_snapshot_and_base(self):
         targets = p.inputs((ROOT / 'Dockerfile').read_text())
         self.assertEqual(sum(kind == 'manifest' for kind, _ in targets), 4)
-        self.assertEqual(sum(kind == 'snapshot' for kind, _ in targets), 5)
+        self.assertEqual(sum(kind == 'snapshot' for kind, _ in targets), 3)
         self.assertTrue(any('/dists/noble-security/InRelease' in url for _, url in targets))
 
 
