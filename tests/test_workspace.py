@@ -63,3 +63,23 @@ class WorkspaceTest(unittest.TestCase):
         for value in ["..", "a/../b", "abc", "A" * 64]:
             with self.assertRaises(ValueError):
                 workspace.key(value)
+
+    def test_prune_old_templates_removes_stale_and_keeps_active_and_recent(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            runner = root / "runner"
+            runner.mkdir()
+            now = 1_800_000_000.0
+            active = "a" * 64
+            recent = "b" * 64
+            stale = "c" * 64
+            for name, age in [(active, 10 * 86400), (recent, 2 * 86400), (stale, 10 * 86400)]:
+                p = runner / name
+                p.mkdir()
+                (p / "manifest.json").write_text("{}")
+                os.utime(p, (now - age, now - age))
+            removed = workspace.prune_old_templates(root, active, max_age_seconds=7 * 86400, now=now)
+            self.assertEqual(removed, [stale])
+            self.assertTrue((runner / active).is_dir())
+            self.assertTrue((runner / recent).is_dir())
+            self.assertFalse((runner / stale).exists())

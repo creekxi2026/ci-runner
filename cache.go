@@ -80,8 +80,13 @@ func (f *fleet) prepareDependencyCache(ctx context.Context, job string, host obj
 	h["Memory"] = 64 * 1024 * 1024
 	// Reuse the existing tracked transient helper slot; it is removed before
 	// firewall setup, and crash recovery already knows this job companion.
+	// Prune stale/oversized cache entries only when no sibling job is running.
 	helper := job + "-fw"
-	if err = f.createContext(ctx, helper, f.image, "0", []string{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}, nil, h, "none"); err != nil {
+	cmd := []string{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}
+	if len(f.snapshot()) <= 1 {
+		cmd = append(cmd, "--prune")
+	}
+	if err = f.createContext(ctx, helper, f.image, "0", cmd, nil, h, "none"); err != nil {
 		return nil, err
 	}
 	var result struct{ StatusCode *int }
