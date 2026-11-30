@@ -149,3 +149,36 @@ func TestCoordinateReactsImmediatelyToChangesWithoutIntervalDelay(t *testing.T) 
 	cancel()
 	<-done
 }
+
+func TestCoordinatePausesOnCapacityInsteadOfHotLooping(t *testing.T) {
+	// Fill sharedWork capacity (limit=1) with an existing lease while f.jobs is empty,
+	// so additions(want=1, len(f.jobs)=0, limit=1) == 1 and f.start() hits errCapacity.
+	work, err := openSharedWork(t.TempDir(), "vol", "owner", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer work.Close()
+	if err := work.reserve("ci-job-12345678-123", false); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	f := &fleet{
+		maxJobs: 1,
+		work:    work,
+		jobs:    map[string]string{},
+		changes: make(chan struct{}, 1),
+		demandSource: func(context.Context) (int, error) {
+			calls++
+			return 1, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	f.changed()
+	f.coordinate(ctx, 40*time.Millisecond)
+	// With a 40ms pause over 120ms, coordinate should probe at most ~4 times, never thousands.
+	if calls < 1 || calls > 5 {
+		t.Fatalf("expected bounded backoff on errCapacity, got %d demand calls in 120ms", calls)
+	}
+}

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -84,10 +83,11 @@ func CloneTree(source, dest string, uid, gid int, counts *Counts, requireClone b
 			return err
 		}
 	}
-	return cloneTreeRec(source, dest, uid, gid, counts, requireClone, resolvedLinkRoot)
+	buf := make([]byte, 1024*1024)
+	return cloneTreeRec(source, dest, uid, gid, counts, requireClone, resolvedLinkRoot, buf)
 }
 
-func cloneTreeRec(source, dest string, uid, gid int, counts *Counts, requireClone bool, resolvedLinkRoot string) error {
+func cloneTreeRec(source, dest string, uid, gid int, counts *Counts, requireClone bool, resolvedLinkRoot string, buf []byte) error {
 	if err := os.Mkdir(dest, 0o700); err != nil {
 		return err
 	}
@@ -95,8 +95,6 @@ func cloneTreeRec(source, dest string, uid, gid int, counts *Counts, requireClon
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	buf := make([]byte, 1024*1024)
 
 	for _, entry := range entries {
 		srcPath := filepath.Join(source, entry.Name())
@@ -108,7 +106,7 @@ func cloneTreeRec(source, dest string, uid, gid int, counts *Counts, requireClon
 		mode := st.Mode()
 		switch {
 		case mode.IsDir():
-			if err := cloneTreeRec(srcPath, dstPath, uid, gid, counts, requireClone, resolvedLinkRoot); err != nil {
+			if err := cloneTreeRec(srcPath, dstPath, uid, gid, counts, requireClone, resolvedLinkRoot, buf); err != nil {
 				return err
 			}
 		case mode&os.ModeSymlink != 0 && resolvedLinkRoot != "":
@@ -366,7 +364,6 @@ func PruneOldTemplates(root, keepIdentity string, maxAge time.Duration, now time
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	cutoff := now.Add(-maxAge)
 	var removed []string
 	for _, entry := range entries {

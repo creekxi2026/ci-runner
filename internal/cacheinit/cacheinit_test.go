@@ -262,4 +262,79 @@ func TestControllerVolumeLayoutAndSecurityChecks(t *testing.T) {
 			t.Fatal("npm created despite unknown schema")
 		}
 	})
+
+	t.Run("rejects intra-root relative symlinks without mutating data or tools", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			setup  func(vol string) error
+			target string // directory whose 0755 mode must not be downgraded to 0700
+		}{
+			{
+				name: "npm/_cacache->../tools",
+				setup: func(vol string) error {
+					if err := os.MkdirAll(filepath.Join(vol, "data", "npm"), 0o700); err != nil {
+						return err
+					}
+					return os.Symlink("../tools", filepath.Join(vol, "data", "npm", "_cacache"))
+				},
+				target: "data/tools",
+			},
+			{
+				name: "npm/_cacache->..",
+				setup: func(vol string) error {
+					if err := os.MkdirAll(filepath.Join(vol, "data", "npm"), 0o700); err != nil {
+						return err
+					}
+					return os.Symlink("..", filepath.Join(vol, "data", "npm", "_cacache"))
+				},
+				target: "data",
+			},
+			{
+				name: "tools->.",
+				setup: func(vol string) error {
+					return os.Symlink(".", filepath.Join(vol, "data", "tools"))
+				},
+				target: "data",
+			},
+			{
+				name: "go-build->tools",
+				setup: func(vol string) error {
+					return os.Symlink("tools", filepath.Join(vol, "data", "go-build"))
+				},
+				target: "data/tools",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vol := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(vol, "data"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(filepath.Join(vol, "data"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if tc.name != "tools->." {
+					if err := os.MkdirAll(filepath.Join(vol, "data", "tools"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(filepath.Join(vol, "data", "tools"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := tc.setup(vol); err != nil {
+					t.Fatal(err)
+				}
+				opts := Options{UID: os.Getuid(), GID: os.Getgid()}
+				if err := InitializeVolume(vol, opts); err == nil {
+					t.Fatalf("expected intra-root symlink %s to be rejected", tc.name)
+				}
+				st, err := os.Stat(filepath.Join(vol, tc.target))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.Mode().Perm() != 0o755 {
+					t.Fatalf("%s mode mutated to %o (want 0755)", tc.target, st.Mode().Perm())
+				}
+			})
+		}
+	})
 }

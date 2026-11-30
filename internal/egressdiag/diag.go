@@ -2,6 +2,7 @@ package egressdiag
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -56,7 +57,19 @@ type CloseRecord struct {
 	LastIOSeconds       float64  `json:"last_io_seconds"`
 }
 
-var dnsLabelPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var (
+	dnsLabelPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	validPhases     = []string{PhaseRequest, PhasePolicy, PhaseResolve, PhaseDial, PhaseUpstreamHandshake, PhaseResponse, PhaseRelay}
+	validReasons    = []string{ReasonEOF, ReasonIdleTimeout, ReasonError}
+	validDirections = []string{DirClient, DirServer, DirBoth}
+	validErrorTypes = map[string]struct{}{
+		"": {}, ErrTimeout: {}, ErrConnectionReset: {}, ErrConnectionRefused: {},
+		ErrBrokenPipe: {}, ErrEOF: {}, ErrDNS: {}, ErrTLS: {}, ErrUpstreamHTTP: {},
+		ErrProtocol: {}, ErrPolicy: {}, ErrOS: {}, ErrValue: {},
+		// Legacy Python helper error names kept for rolling compatibility.
+		"UnicodeDecodeError": {}, "UnicodeEncodeError": {}, "gaierror": {}, "URLError": {}, "HTTPError": {},
+	}
+)
 
 // ValidHostname returns true if host uses ASCII DNS-label syntax (labels <=63, total <=253).
 func ValidHostname(host string) bool {
@@ -75,60 +88,8 @@ func ValidHostname(host string) bool {
 	return true
 }
 
-func ValidPhase(phase string) bool {
-	switch phase {
-	case PhaseRequest, PhasePolicy, PhaseResolve, PhaseDial, PhaseUpstreamHandshake, PhaseResponse, PhaseRelay:
-		return true
-	default:
-		return false
-	}
-}
-
-func ValidCloseReason(reason string) bool {
-	switch reason {
-	case ReasonEOF, ReasonIdleTimeout, ReasonError:
-		return true
-	default:
-		return false
-	}
-}
-
-func ValidCloseDirection(dir string) bool {
-	switch dir {
-	case DirClient, DirServer, DirBoth:
-		return true
-	default:
-		return false
-	}
-}
-
-func ValidEOFDirection(dir string) bool {
-	return dir == DirClient || dir == DirServer
-}
-
-func ValidErrorType(errType string) bool {
-	switch errType {
-	case "",
-		ErrTimeout,
-		ErrConnectionReset,
-		ErrConnectionRefused,
-		ErrBrokenPipe,
-		ErrEOF,
-		ErrDNS,
-		ErrTLS,
-		ErrUpstreamHTTP,
-		ErrProtocol,
-		ErrPolicy,
-		ErrOS,
-		ErrValue,
-		// Legacy Python helper error names kept for rolling compatibility.
-		"UnicodeDecodeError",
-		"UnicodeEncodeError",
-		"gaierror",
-		"URLError",
-		"HTTPError":
-		return true
-	default:
-		return false
-	}
-}
+func ValidPhase(phase string) bool        { return slices.Contains(validPhases, phase) }
+func ValidCloseReason(reason string) bool { return slices.Contains(validReasons, reason) }
+func ValidCloseDirection(dir string) bool { return slices.Contains(validDirections, dir) }
+func ValidEOFDirection(dir string) bool   { return dir == DirClient || dir == DirServer }
+func ValidErrorType(errType string) bool  { _, ok := validErrorTypes[errType]; return ok }

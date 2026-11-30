@@ -41,13 +41,12 @@ type relayResult struct {
 // relay performs concurrent bidirectional half-close streaming between client and server
 // with a shared idle timeout covering both blocked reads and stalled writes.
 func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) relayResult {
-	idleTimeout := p.relayIdleTimeout()
-	now := p.now()
+	idleTimeout := durationOr(p.IdleTimeout, RelayIdleSeconds*time.Second)
 	res := relayResult{
 		eofDirections:   []string{},
 		closeReason:     egressdiag.ReasonEOF,
 		closeDirection:  egressdiag.DirBoth,
-		lastIO:          now,
+		lastIO:          p.now(),
 		responseStarted: initialResponseStarted,
 	}
 
@@ -60,11 +59,18 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 	activity := make(chan struct{}, 1)
 	done := make(chan struct{})
 
-	signalActivity := func() {
-		select {
-		case activity <- struct{}{}:
-		default:
+	recordErr := func(err error, dir string) {
+		if idleTimedOut.Load() {
+			return
 		}
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			firstErrDir = dir
+		}
+		mu.Unlock()
+		_ = client.Close()
+		_ = server.Close()
 	}
 
 	// Idle watchdog: terminates both connections if no full write completes within idleTimeout.
@@ -106,16 +112,7 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 					mu.Unlock()
 				}
 				if err := writeFull(dst, buf[:n]); err != nil {
-					if !idleTimedOut.Load() {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-							firstErrDir = direction
-						}
-						mu.Unlock()
-						_ = client.Close()
-						_ = server.Close()
-					}
+					recordErr(err, direction)
 					return
 				}
 				mu.Lock()
@@ -126,7 +123,10 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 				}
 				res.lastIO = p.now()
 				mu.Unlock()
-				signalActivity()
+				select {
+				case activity <- struct{}{}:
+				default:
+				}
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
@@ -135,32 +135,12 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 					halfClosedCount++
 					bothDone := halfClosedCount >= 2
 					mu.Unlock()
-					if err := closeWrite(dst); err != nil {
-						if !isBenignHalfCloseErr(err) || (!bothDone && !errors.Is(err, syscall.ENOTCONN)) {
-							if !idleTimedOut.Load() {
-								mu.Lock()
-								if firstErr == nil {
-									firstErr = err
-									firstErrDir = direction
-								}
-								mu.Unlock()
-								_ = client.Close()
-								_ = server.Close()
-							}
-						}
+					if err := closeWrite(dst); err != nil && (!isBenignHalfCloseErr(err) || (!bothDone && !errors.Is(err, syscall.ENOTCONN))) {
+						recordErr(err, direction)
 					}
 					return
 				}
-				if !idleTimedOut.Load() {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = rerr
-						firstErrDir = direction
-					}
-					mu.Unlock()
-					_ = client.Close()
-					_ = server.Close()
-				}
+				recordErr(rerr, direction)
 				return
 			}
 		}
@@ -168,14 +148,8 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		pump(client, server, egressdiag.DirClient)
-	}()
-	go func() {
-		defer wg.Done()
-		pump(server, client, egressdiag.DirServer)
-	}()
+	go func() { defer wg.Done(); pump(client, server, egressdiag.DirClient) }()
+	go func() { defer wg.Done(); pump(server, client, egressdiag.DirServer) }()
 	wg.Wait()
 	close(done)
 	watchdogWG.Wait()
@@ -188,10 +162,6 @@ func (p *Proxy) relay(client, server net.Conn, initialResponseStarted bool) rela
 		res.closeReason = egressdiag.ReasonError
 		res.closeDirection = firstErrDir
 		res.errorType = ClassifyError(firstErr)
-	} else {
-		res.closeReason = egressdiag.ReasonEOF
-		res.closeDirection = egressdiag.DirBoth
-		res.errorType = ""
 	}
 	return res
 }

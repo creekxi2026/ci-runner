@@ -10,32 +10,39 @@ import (
 // Source statistics come from the authenticated scale-set API, not a frozen
 // queue message. A nil source exists only for isolated message-handler tests.
 func (f *fleet) reconcileCurrent(ctx context.Context) error {
+	retryLater, err := f.reconcile(ctx)
+	if retryLater {
+		f.changed()
+	}
+	return err
+}
+
+func (f *fleet) reconcile(ctx context.Context) (bool, error) {
 	for range f.jobLimit() {
 		f.mu.Lock()
 		stopped := f.stopping
 		f.mu.Unlock()
 		if stopped || ctx.Err() != nil {
-			return context.Canceled
+			return false, context.Canceled
 		}
 		if f.demandSource == nil {
-			return nil
+			return false, nil
 		}
 		want, err := f.demandSource(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if additions(want, len(f.snapshot()), f.jobLimit()) == 0 {
-			return nil
+			return false, nil
 		}
 		if err = f.start(ctx); err != nil {
 			if errors.Is(err, errCapacity) {
-				f.changed()
-				return nil
+				return true, nil
 			}
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func (f *fleet) changed() {
@@ -74,9 +81,9 @@ func (f *fleet) coordinate(ctx context.Context, interval time.Duration) {
 			}
 			continue
 		}
-		err := f.reconcileCurrent(ctx)
+		retryLater, err := f.reconcile(ctx)
 		f.scaleMu.Unlock()
-		if err != nil && ctx.Err() == nil {
+		if (err != nil || retryLater) && ctx.Err() == nil {
 			f.changed()
 			if !pause(ctx, interval) {
 				return

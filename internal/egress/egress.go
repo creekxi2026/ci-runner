@@ -51,6 +51,13 @@ func (e *codedError) Error() string {
 
 func (e *codedError) Unwrap() error { return e.err }
 
+func durationOr(v, fallback time.Duration) time.Duration {
+	if v > 0 {
+		return v
+	}
+	return fallback
+}
+
 // ClassifyError maps any Go error to an allowlisted egressdiag error_type string.
 func ClassifyError(err error) string {
 	if err == nil {
@@ -80,19 +87,18 @@ func ClassifyError(err error) string {
 	if errors.As(err, &x509Unknown) || errors.As(err, &x509Host) || errors.As(err, &x509Invalid) {
 		return egressdiag.ErrTLS
 	}
-	if errors.Is(err, syscall.ECONNRESET) {
+	switch {
+	case errors.Is(err, syscall.ECONNRESET):
 		return egressdiag.ErrConnectionReset
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	case errors.Is(err, syscall.ECONNREFUSED):
 		return egressdiag.ErrConnectionRefused
-	}
-	if errors.Is(err, syscall.EPIPE) {
+	case errors.Is(err, syscall.EPIPE):
 		return egressdiag.ErrBrokenPipe
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return egressdiag.ErrEOF
+	default:
+		return egressdiag.ErrOS
 	}
-	return egressdiag.ErrOS
 }
 
 func classifyTransportError(err error) error {
@@ -104,10 +110,6 @@ func classifyTransportError(err error) error {
 		return err
 	}
 	return newCodedError(ClassifyError(err), "transport error", err)
-}
-
-func isTimeoutError(err error) bool {
-	return ClassifyError(err) == egressdiag.ErrTimeout
 }
 
 // Proxy implements a public-only HTTP/CONNECT proxy that resolves once,
@@ -150,33 +152,11 @@ func (p *Proxy) now() time.Time {
 	return time.Now()
 }
 
-func (p *Proxy) relayIdleTimeout() time.Duration {
-	if p.IdleTimeout > 0 {
-		return p.IdleTimeout
-	}
-	return RelayIdleSeconds * time.Second
-}
-
-func (p *Proxy) dialBudget() time.Duration {
-	if p.DialTimeout > 0 {
-		return p.DialTimeout
-	}
-	return dialTimeout
-}
-
-func (p *Proxy) upstreamTimeout() time.Duration {
-	if p.UpstreamTimeout > 0 {
-		return p.UpstreamTimeout
-	}
-	return upstreamHandshakeTimeout
-}
-
 func (p *Proxy) dialer() func(ctx context.Context, network, address string) (net.Conn, error) {
 	if p.dialContext != nil {
 		return p.dialContext
 	}
-	d := &net.Dialer{Timeout: p.dialBudget()}
-	return d.DialContext
+	return (&net.Dialer{Timeout: durationOr(p.DialTimeout, dialTimeout)}).DialContext
 }
 
 // Resolve resolves host using DoH if configured, otherwise system DNS.
@@ -237,14 +217,13 @@ func (p *Proxy) Connect(ctx context.Context, host string, port int, diag *egress
 				return conn, nil
 			}
 			lastErr = err
-			// Invalid upstream URL is a permanent config error; don't retry per address.
 			if ClassifyError(err) == egressdiag.ErrValue {
 				return nil, err
 			}
 			continue
 		}
 		diag.Phase = egressdiag.PhaseDial
-		dialCtx, cancel := context.WithTimeout(ctx, p.dialBudget())
+		dialCtx, cancel := context.WithTimeout(ctx, durationOr(p.DialTimeout, dialTimeout))
 		conn, err := p.dialer()(dialCtx, "tcp", net.JoinHostPort(ipStr, strconv.Itoa(port)))
 		cancel()
 		if err == nil {
@@ -266,8 +245,7 @@ func (p *Proxy) Serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Temporary() {
+			if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
@@ -325,17 +303,8 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 		if remote != nil {
 			_ = remote.Close()
 		}
-		dur := p.now().Sub(started).Seconds()
-		if dur < 0 {
-			dur = 0
-		}
-		lio := lastIO.Sub(started).Seconds()
-		if lio < 0 {
-			lio = 0
-		}
-		if lio > dur {
-			lio = dur
-		}
+		dur := max(0.0, p.now().Sub(started).Seconds())
+		lio := min(dur, max(0.0, lastIO.Sub(started).Seconds()))
 		diag.DurationSeconds = math.Round(dur*1e6) / 1e6
 		diag.LastIOSeconds = math.Round(lio*1e6) / 1e6
 		p.emitDiagnostic(diag)
@@ -350,7 +319,7 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 		}
 		if httpStatus == "" {
 			switch {
-			case isTimeoutError(err):
+			case et == egressdiag.ErrTimeout:
 				httpStatus = "504 Gateway Timeout"
 			case et == egressdiag.ErrPolicy:
 				httpStatus = "403 Forbidden"
@@ -370,7 +339,7 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 
 	_ = conn.SetReadDeadline(p.now().Add(requestReadTimeout))
 	br := bufio.NewReaderSize(conn, 8192)
-	reqLine, err := readRequestLine(br, maxRequestLineBytes)
+	reqLine, err := readCRLFLine(br, maxRequestLineBytes, egressdiag.ErrProtocol)
 	if err != nil {
 		fail(err, "")
 		return
@@ -380,7 +349,6 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 		fail(err, "400 Bad Request")
 		return
 	}
-
 	headers, err := readRequestHeaders(br, maxRequestHeaderSize)
 	if err != nil {
 		fail(err, "400 Bad Request")
@@ -388,11 +356,8 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	var (
-		host      string
-		port      int
-		plainPath string
-	)
+	var host, plainPath string
+	var port int
 	if method == "CONNECT" {
 		host, port, err = parseConnectTarget(target)
 		if err != nil {
@@ -478,31 +443,41 @@ func (p *Proxy) HandleConn(conn net.Conn) {
 	}
 }
 
-func readRequestLine(r *bufio.Reader, maxBytes int) (string, error) {
+// readCRLFLine reads a single CRLF-terminated line bounded by maxBytes.
+func readCRLFLine(r *bufio.Reader, maxBytes int, errCode string) (string, error) {
+	if maxBytes <= 0 {
+		return "", newCodedError(errCode, "line size limit exceeded", nil)
+	}
 	var out []byte
 	for {
 		slice, err := r.ReadSlice('\n')
 		if len(slice) > 0 {
 			if len(out)+len(slice) > maxBytes {
-				return "", newCodedError(egressdiag.ErrProtocol, "request line too long", nil)
+				return "", newCodedError(errCode, "line size limit exceeded", nil)
 			}
 			out = append(out, slice...)
 		}
 		if err == nil {
+			if !bytes.HasSuffix(out, []byte("\r\n")) {
+				return "", newCodedError(errCode, "invalid CRLF line ending", nil)
+			}
 			return string(out), nil
 		}
 		if err == bufio.ErrBufferFull {
 			continue
 		}
 		if err == io.EOF {
-			return "", newCodedError(egressdiag.ErrEOF, "unexpected EOF reading request line", err)
+			return "", newCodedError(egressdiag.ErrEOF, "unexpected EOF reading line", err)
 		}
 		return "", classifyTransportError(err)
 	}
 }
 
-func hasControlChars(s string) bool {
+func hasControlChars(s string, allowTab bool) bool {
 	for i := 0; i < len(s); i++ {
+		if allowTab && s[i] == '\t' {
+			continue
+		}
 		if s[i] < 0x20 || s[i] >= 0x7f {
 			return true
 		}
@@ -511,11 +486,8 @@ func hasControlChars(s string) bool {
 }
 
 func parseRequestLine(line string) (method, target, version string, err error) {
-	if !strings.HasSuffix(line, "\r\n") {
-		return "", "", "", newCodedError(egressdiag.ErrProtocol, "invalid request line ending", nil)
-	}
 	trimmed := strings.TrimSuffix(line, "\r\n")
-	if hasControlChars(trimmed) {
+	if hasControlChars(trimmed, false) {
 		return "", "", "", newCodedError(egressdiag.ErrProtocol, "control characters in request line", nil)
 	}
 	parts := strings.Split(trimmed, " ")
@@ -542,18 +514,20 @@ func readRequestHeaders(r *bufio.Reader, maxBytes int) ([]string, error) {
 	var headers []string
 	total := 0
 	for {
-		line, err := readRequestLine(r, maxRequestLineBytes)
+		line, err := readCRLFLine(r, min(maxRequestLineBytes, maxBytes-total), egressdiag.ErrProtocol)
 		if err != nil {
 			return nil, err
 		}
 		total += len(line)
-		if total > maxBytes {
-			return nil, newCodedError(egressdiag.ErrProtocol, "headers too large", nil)
-		}
 		if line == "\r\n" {
 			return headers, nil
 		}
-		if !strings.HasSuffix(line, "\r\n") || !strings.Contains(line, ":") {
+		trimmed := strings.TrimSuffix(line, "\r\n")
+		if hasControlChars(trimmed, true) {
+			return nil, newCodedError(egressdiag.ErrProtocol, "control characters in header", nil)
+		}
+		name, _, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimSpace(name) == "" || name != strings.TrimSpace(name) {
 			return nil, newCodedError(egressdiag.ErrProtocol, "malformed header line", nil)
 		}
 		headers = append(headers, line)
@@ -561,15 +535,13 @@ func readRequestHeaders(r *bufio.Reader, maxBytes int) ([]string, error) {
 }
 
 func parseConnectTarget(target string) (string, int, error) {
-	if target == "" || strings.ContainsAny(target, "@/\\?# \t\r\n") || hasControlChars(target) {
+	if target == "" || strings.ContainsAny(target, "@/\\?# \t\r\n") || hasControlChars(target, false) {
 		return "", 0, newCodedError(egressdiag.ErrProtocol, "invalid CONNECT target", nil)
 	}
 	var host, portStr string
 	if strings.HasPrefix(target, "[") {
 		h, p, err := net.SplitHostPort(target)
 		if err != nil {
-			// Also allow bare [ipv6] defaulting to 443 only if properly bracketed without port?
-			// RFC 9110 requires host:port for CONNECT; reject malformed bracketed targets.
 			return "", 0, newCodedError(egressdiag.ErrProtocol, "invalid IPv6 CONNECT target", err)
 		}
 		if _, err := netip.ParseAddr(h); err != nil {
@@ -583,8 +555,7 @@ func parseConnectTarget(target string) (string, int, error) {
 		}
 		host, portStr = h, p
 	} else {
-		host = target
-		portStr = "443"
+		host, portStr = target, "443"
 	}
 	if host == "" {
 		return "", 0, newCodedError(egressdiag.ErrProtocol, "empty CONNECT host", nil)
