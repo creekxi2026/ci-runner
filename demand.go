@@ -57,19 +57,30 @@ func (f *fleet) coordinate(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if f.demandSource == nil {
+				continue
+			}
 		case <-f.changes:
-			if f.demandSource != nil && f.scaleMu.TryLock() {
-				err := f.reconcileCurrent(ctx)
-				f.scaleMu.Unlock()
-				if err != nil && ctx.Err() == nil {
-					f.changed()
-				}
-			} else if ctx.Err() == nil {
-				f.changed()
+			if f.demandSource == nil {
+				continue
 			}
 		}
-		if !pause(ctx, interval) {
-			return
+		if !f.scaleMu.TryLock() {
+			if ctx.Err() == nil {
+				f.changed()
+			}
+			if !pause(ctx, min(interval, 200*time.Millisecond)) {
+				return
+			}
+			continue
+		}
+		err := f.reconcileCurrent(ctx)
+		f.scaleMu.Unlock()
+		if err != nil && ctx.Err() == nil {
+			f.changed()
+			if !pause(ctx, interval) {
+				return
+			}
 		}
 	}
 }

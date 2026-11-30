@@ -122,3 +122,40 @@ func TestDiagnosticFailureDoesNotBlockCleanupOrRepeatOnRetry(t *testing.T) {
 		t.Fatalf("cleanup blocked or duplicated diagnostics: reads=%d", reads)
 	}
 }
+
+func TestDiagnosticsRetainAllHelperErrorTypesAndDeniedPorts(t *testing.T) {
+	errorTypes := []string{
+		"TimeoutError",
+		"ConnectionResetError",
+		"ConnectionRefusedError",
+		"BrokenPipeError",
+		"EOFError",
+		"DNSError",
+		"TLSError",
+		"UpstreamHTTPError",
+		"ProtocolError",
+		"PolicyError",
+		"OSError",
+		"ValueError",
+	}
+	for _, et := range errorTypes {
+		line := strings.Replace(closeRecord, `"TimeoutError"`, `"`+et+`"`, 1)
+		out, ok := sanitizeDiagnostic([]byte(line), "ci-job-1", "2026-10-06T17:39:42Z")
+		if !ok || !strings.Contains(string(out), `"error_type":"`+et+`"`) {
+			t.Fatalf("dropped valid error_type %q: ok=%v out=%s", et, ok, out)
+		}
+	}
+
+	for _, port := range []string{"0", "22", "80", "443", "5432", "8080", "65535"} {
+		line := strings.Replace(closeRecord, `"port":443`, `"port":`+port, 1)
+		if _, ok := sanitizeDiagnostic([]byte(line), "ci-job-1", "2026-10-06T17:39:42Z"); !ok {
+			t.Fatalf("dropped valid destination port %s", port)
+		}
+	}
+	for _, badPort := range []string{"-1", "65536"} {
+		line := strings.Replace(closeRecord, `"port":443`, `"port":`+badPort, 1)
+		if _, ok := sanitizeDiagnostic([]byte(line), "ci-job-1", "2026-10-06T17:39:42Z"); ok {
+			t.Fatalf("accepted out-of-range port %s", badPort)
+		}
+	}
+}

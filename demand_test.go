@@ -111,3 +111,41 @@ func TestBootstrapDemandFailureRetries(t *testing.T) {
 		t.Fatalf("bootstrap demand retry: calls=%d error=%v", calls, err)
 	}
 }
+
+func TestCoordinateReactsImmediatelyToChangesWithoutIntervalDelay(t *testing.T) {
+	reconciled := make(chan struct{}, 4)
+	f := &fleet{
+		jobs:    map[string]string{},
+		changes: make(chan struct{}, 1),
+		demandSource: func(context.Context) (int, error) {
+			select {
+			case reconciled <- struct{}{}:
+			default:
+			}
+			return 0, nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	// Use a large 10s interval; signaling f.changes twice back-to-back must wake immediately both times.
+	go func() {
+		defer close(done)
+		f.coordinate(ctx, 10*time.Second)
+	}()
+
+	for i := range 2 {
+		start := time.Now()
+		f.changed()
+		select {
+		case <-reconciled:
+			if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+				t.Fatalf("iteration %d delayed by %v", i, elapsed)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("iteration %d did not reconcile immediately on f.changes", i)
+		}
+	}
+	cancel()
+	<-done
+}

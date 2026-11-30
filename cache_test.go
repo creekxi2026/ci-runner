@@ -40,6 +40,9 @@ func TestCacheMountInitializationAndOwnership(t *testing.T) {
 			if host["NetworkMode"] != "none" || host["ReadonlyRootfs"] != true {
 				t.Error("unsafe helper")
 			}
+			if host["Memory"] != float64(512*1024*1024) || host["MemorySwap"] != host["Memory"] {
+				t.Errorf("cache initializer needs 512 MiB bounded memory for cgroups v2 slab cache during prune: %+v", host)
+			}
 			caps := host["CapAdd"].([]any)
 			if len(caps) != 3 || caps[0] != "CHOWN" || caps[1] != "DAC_OVERRIDE" || caps[2] != "FOWNER" {
 				t.Error("initializer must retain FOWNER to chmod directories after ownership changes")

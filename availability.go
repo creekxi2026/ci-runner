@@ -11,18 +11,21 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 var validVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 type availabilitySync struct {
-	apiBase string
-	owner   string
-	repo    string
-	name    string
-	token   string
-	client  *http.Client
+	apiBase    string
+	owner      string
+	repo       string
+	name       string
+	token      string
+	client     *http.Client
+	mu         sync.Mutex
+	lastSynced string
 }
 
 func newAvailabilitySync(configURL, name, token string) (*availabilitySync, error) {
@@ -55,9 +58,9 @@ func newAvailabilitySync(configURL, name, token string) (*availabilitySync, erro
 	}, nil
 }
 
-func (a *availabilitySync) set(ctx context.Context, online bool) {
+func (a *availabilitySync) set(ctx context.Context, online bool) bool {
 	if a == nil {
-		return
+		return true
 	}
 	value := "false"
 	if online {
@@ -65,9 +68,63 @@ func (a *availabilitySync) set(ctx context.Context, online bool) {
 	}
 	if err := a.put(ctx, value); err != nil {
 		log.Printf("availability variable %s=%s sync failed: %v", a.name, value, err)
+		return false
+	}
+	a.mu.Lock()
+	a.lastSynced = value
+	a.mu.Unlock()
+	log.Printf("availability variable %s=%s", a.name, value)
+	return true
+}
+
+func (a *availabilitySync) isOnlineSynced() bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastSynced == "true"
+}
+
+// ensureOnline publishes true and retries with bounded backoff until GitHub accepts it
+// or the returned stop function / parent ctx cancels the loop.
+func (a *availabilitySync) ensureOnline(ctx context.Context, initialRetry time.Duration) func() {
+	if a == nil || a.isOnlineSynced() {
+		return func() {}
+	}
+	if initialRetry <= 0 {
+		initialRetry = 2 * time.Second
+	}
+	syncCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		delay := initialRetry
+		for syncCtx.Err() == nil {
+			if a.set(syncCtx, true) {
+				return
+			}
+			if !pause(syncCtx, delay) {
+				return
+			}
+			delay = min(30*time.Second, delay*2)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func (a *availabilitySync) setOffline(ctx context.Context) {
+	if a == nil {
 		return
 	}
-	log.Printf("availability variable %s=%s", a.name, value)
+	if !a.set(ctx, false) {
+		a.mu.Lock()
+		a.lastSynced = ""
+		a.mu.Unlock()
+	}
 }
 
 func (a *availabilitySync) put(ctx context.Context, value string) error {

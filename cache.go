@@ -77,7 +77,9 @@ func (f *fleet) prepareDependencyCache(ctx context.Context, job string, host obj
 	h["ReadonlyRootfs"] = true
 	h["CapAdd"] = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}
 	h["Mounts"] = mounts
-	h["Memory"] = 64 * 1024 * 1024
+	// Account for Linux cgroups v2 dentry/inode slab cache across large dependency caches during --prune.
+	h["Memory"] = 512 * 1024 * 1024
+	h["MemorySwap"] = h["Memory"]
 	// Reuse the existing tracked transient helper slot; it is removed before
 	// firewall setup, and crash recovery already knows this job companion.
 	// Prune stale/oversized cache entries only when no sibling job is running.

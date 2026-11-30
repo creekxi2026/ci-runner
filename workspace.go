@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -14,7 +15,7 @@ func (f *fleet) prepareWorkspace(ctx context.Context, n string) error {
 		return nil
 	}
 	var image struct{ ID string }
-	if err := dockerContext(ctx, "GET", "/images/"+f.image+"/json", nil, &image); err != nil {
+	if err := dockerContext(ctx, "GET", "/images/"+url.PathEscape(f.image)+"/json", nil, &image); err != nil {
 		return err
 	}
 	id := strings.TrimPrefix(image.ID, "sha256:")
