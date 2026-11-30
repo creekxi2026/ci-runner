@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -37,13 +38,13 @@ func (f *fleet) verifyWorkMount(ctx context.Context) error {
 			RW                      bool
 		}
 	}
-	if e := dockerContext(ctx, "GET", "/containers/"+name+"/json", nil, &c); e != nil {
+	if e := dockerContext(ctx, "GET", "/containers/"+url.PathEscape(name)+"/json", nil, &c); e != nil {
 		return e
 	}
 	for _, m := range c.Mounts {
 		if m.Destination == f.work.root.Name() && m.Type == "volume" && m.Name == f.work.volume && m.RW {
 			var v diskVolume
-			if e := dockerContext(ctx, "GET", "/volumes/"+m.Name, nil, &v); e != nil {
+			if e := dockerContext(ctx, "GET", "/volumes/"+url.PathEscape(m.Name), nil, &v); e != nil {
 				return e
 			}
 			if v.Driver != "local" || len(v.Options) != 0 {

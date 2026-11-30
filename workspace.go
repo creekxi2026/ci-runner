@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -14,14 +15,14 @@ func (f *fleet) prepareWorkspace(ctx context.Context, n string) error {
 		return nil
 	}
 	var image struct{ ID string }
-	if err := dockerContext(ctx, "GET", "/images/"+f.image+"/json", nil, &image); err != nil {
+	if err := dockerContext(ctx, "GET", "/images/"+url.PathEscape(f.image)+"/json", nil, &image); err != nil {
 		return err
 	}
 	id := strings.TrimPrefix(image.ID, "sha256:")
 	if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(id) {
 		return fmt.Errorf("invalid runner image identity")
 	}
-	cmd := []string{"python3", "/opt/ci/workspace-init.py", "prepare", "--image-id", id}
+	cmd := []string{"/opt/ci/ci-helper", "workspace-init", "prepare", "--image-id", id}
 	h := secure()
 	h["ReadonlyRootfs"] = true
 	// Cold runner template publication also charges filesystem page cache to

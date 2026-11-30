@@ -514,3 +514,141 @@ func TestDeregisterAlreadyAbsentRunnerCompletesCleanup(t *testing.T) {
 		t.Fatal("already absent registration leaked tombstone")
 	}
 }
+
+type capacityRecordingSession struct {
+	fakeSession
+	seenCapacities []int
+}
+
+func (s *capacityRecordingSession) GetMessage(_ context.Context, _ int, capacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	s.seenCapacities = append(s.seenCapacities, capacity)
+	s.cancel()
+	return nil, context.Canceled
+}
+
+func TestGetMessageUsesConfiguredJobLimit(t *testing.T) {
+	for _, limit := range []int{1, 2, 3} {
+		ctx, cancel := context.WithCancel(context.Background())
+		sess := &capacityRecordingSession{fakeSession: fakeSession{cancel: cancel}}
+		f := &fleet{maxJobs: limit, session: sess, jobs: map[string]string{}}
+		_ = f.listen(ctx, time.Millisecond)
+		if len(sess.seenCapacities) != 1 || sess.seenCapacities[0] != limit {
+			t.Fatalf("maxJobs=%d: GetMessage received capacities %v", limit, sess.seenCapacities)
+		}
+	}
+}
+
+type blockingRPCSession struct {
+	fakeSession
+	acquireBlocked bool
+	deleteBlocked  bool
+	deletedIDs     []int
+	cancelOnScale  context.CancelFunc
+}
+
+func (s *blockingRPCSession) AcquireJobs(ctx context.Context, ids []int64) ([]int64, error) {
+	if s.acquireBlocked {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if s.cancelOnScale != nil {
+		s.cancelOnScale()
+	}
+	return ids, nil
+}
+
+func (s *blockingRPCSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	if s.gets > 0 {
+		return nil, ctx.Err()
+	}
+	s.gets++
+	return s.msg, nil
+}
+
+func (s *blockingRPCSession) DeleteMessage(ctx context.Context, id int) error {
+	if s.deleteBlocked {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.deletedIDs = append(s.deletedIDs, id)
+	return nil
+}
+
+func TestScalesetRPCsHaveBoundedTimeoutsAndPostScaleAckSurvivesCancel(t *testing.T) {
+	oldRPC := scalesetRPCTimeout
+	oldDel := deleteMessageTimeout
+	scalesetRPCTimeout = 25 * time.Millisecond
+	deleteMessageTimeout = 25 * time.Millisecond
+	t.Cleanup(func() {
+		scalesetRPCTimeout = oldRPC
+		deleteMessageTimeout = oldDel
+	})
+
+	t.Run("AcquireJobs times out cleanly", func(t *testing.T) {
+		f := &fleet{session: &blockingRPCSession{acquireBlocked: true}, jobs: map[string]string{}}
+		msg := &scaleset.RunnerScaleSetMessage{
+			MessageID:            11,
+			JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1, EventName: "workflow_dispatch"}}},
+		}
+		start := time.Now()
+		err := f.Scale(context.Background(), msg)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded, got %v", err)
+		}
+		if time.Since(start) > 500*time.Millisecond {
+			t.Fatal("AcquireJobs did not enforce bounded timeout")
+		}
+	})
+
+	t.Run("DeleteMessage executes with WithoutCancel when ctx cancels right after Scale", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sess := &blockingRPCSession{
+			fakeSession: fakeSession{
+				msg: &scaleset.RunnerScaleSetMessage{
+					MessageID:            42,
+					JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 7, EventName: "workflow_dispatch"}}},
+				},
+			},
+			cancelOnScale: cancel,
+		}
+		f := &fleet{session: sess, jobs: map[string]string{}}
+		err := f.listen(ctx, time.Millisecond)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if len(sess.deletedIDs) != 1 || sess.deletedIDs[0] != 42 {
+			t.Fatalf("post-Scale DeleteMessage was not acknowledged on shutdown: %v", sess.deletedIDs)
+		}
+	})
+}
+
+func TestFirewallWaitMissingStatusCodeFailsClosed(t *testing.T) {
+	api := &fakeRunners{}
+	networks := map[string]string{}
+	withEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case strings.HasSuffix(p, "/containers/create"):
+			var body struct{ HostConfig map[string]any }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			networks[r.URL.Query().Get("name")] = body.HostConfig["NetworkMode"].(string)
+			w.WriteHeader(201)
+		case strings.HasSuffix(p, "/json"):
+			name := strings.TrimSuffix(strings.TrimPrefix(p, "/v1.47/containers/"), "/json")
+			_ = json.NewEncoder(w).Encode(obj{"NetworkSettings": obj{"Networks": obj{networks[name]: obj{"IPAddress": "172.20.0.3"}}}})
+		case strings.Contains(p, "/wait"):
+			// Missing StatusCode field must fail closed, not decode as 0.
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(200)
+		}
+	})
+	f := &fleet{client: api, set: 42, owner: "unit", jobs: map[string]string{}}
+	if err := f.start(context.Background()); err == nil {
+		t.Fatal("firewall wait with missing StatusCode falsely succeeded")
+	}
+}

@@ -38,7 +38,10 @@ func dockerContext(ctx context.Context, method, path string, body any, out any) 
 			return err
 		}
 	}
-	req, _ := http.NewRequestWithContext(ctx, method, "http://docker/v1.47"+path, &b)
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.47"+path, &b)
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := engine.Do(req)
 	if err != nil {
@@ -83,6 +86,7 @@ type fleet struct {
 	unregister           bool
 	demandSource         func(context.Context) (int, error)
 	changes              chan struct{}
+	onSessionHealthy     func()
 }
 
 func (f *fleet) labels() obj { return obj{"ci-runner.owner": f.owner} }
@@ -171,7 +175,7 @@ func (f *fleet) start(ctx context.Context) (err error) {
 	hp["ReadonlyRootfs"] = true
 	hp["Memory"] = 128 * 1024 * 1024
 	hp["NanoCpus"] = int64(250000000)
-	if err = f.createContext(ctx, name+"-proxy", f.image, "1001", []string{"python3", "/opt/ci/egress.py"}, f.proxyEnv, hp, network); err != nil {
+	if err = f.createContext(ctx, name+"-proxy", f.image, "1001", []string{"/opt/ci/ci-helper", "egress"}, f.proxyEnv, hp, network); err != nil {
 		return
 	}
 	if err = dockerContext(ctx, "POST", "/networks/"+f.netout+"/connect", obj{"Container": name + "-proxy"}, nil); err != nil {
@@ -224,11 +228,11 @@ func (f *fleet) start(ctx context.Context) (err error) {
 	if err = f.createContext(ctx, name+"-fw", f.image, "0", []string{"/opt/ci/firewall.sh", proxy}, nil, fw, "container:"+name); err != nil {
 		return
 	}
-	var result struct{ StatusCode int }
+	var result struct{ StatusCode *int }
 	if err = dockerContext(ctx, "POST", "/containers/"+name+"-fw/wait?condition=not-running", nil, &result); err != nil {
 		return
 	}
-	if result.StatusCode != 0 {
+	if result.StatusCode == nil || *result.StatusCode != 0 {
 		return fmt.Errorf("firewall setup failed")
 	}
 	if err = dockerContext(ctx, "DELETE", "/containers/"+name+"-fw?force=true", nil, nil); err != nil {
@@ -277,7 +281,10 @@ func (f *fleet) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) 
 			}
 		}
 		if len(ids) > 0 {
-			if _, err := f.session.AcquireJobs(ctx, ids); err != nil {
+			acqCtx, cancel := context.WithTimeout(ctx, scalesetRPCTimeout)
+			_, err := f.session.AcquireJobs(acqCtx, ids)
+			cancel()
+			if err != nil {
 				return err
 			}
 		}
@@ -332,18 +339,67 @@ type scaleSets interface {
 }
 
 func ensureScaleSet(ctx context.Context, c scaleSets, name string) (*scaleset.RunnerScaleSet, error) {
-	existing, err := c.GetRunnerScaleSet(ctx, 1, name)
+	rpcCtx, cancel := context.WithTimeout(ctx, scalesetRPCTimeout)
+	defer cancel()
+	existing, err := c.GetRunnerScaleSet(rpcCtx, 1, name)
 	if err != nil {
 		return nil, err
 	}
 	desired := &scaleset.RunnerScaleSet{Name: name, RunnerGroupID: 1, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: false}}
 	if existing == nil {
-		return c.CreateRunnerScaleSet(ctx, desired)
+		return c.CreateRunnerScaleSet(rpcCtx, desired)
 	}
 	if existing.RunnerSetting.DisableUpdate {
-		return c.UpdateRunnerScaleSet(ctx, existing.ID, desired)
+		return c.UpdateRunnerScaleSet(rpcCtx, existing.ID, desired)
 	}
 	return existing, nil
+}
+
+type managedSession interface {
+	listener.Client
+	Close(context.Context) error
+}
+
+const sustainedAcquireFailureLimit = 3
+
+func runSessionLoop(
+	ctx context.Context,
+	f *fleet,
+	avail *availabilitySync,
+	connect func(context.Context) (int, managedSession, error),
+	retryDelay time.Duration,
+	availRetry time.Duration,
+) {
+	consecutiveAcquireFailures := 0
+	_ = retryReset(ctx, retryDelay, func(reset func()) error {
+		setID, session, e := connect(ctx)
+		if e != nil {
+			consecutiveAcquireFailures++
+			if consecutiveAcquireFailures == sustainedAcquireFailureLimit && ctx.Err() == nil {
+				offCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				avail.setOffline(offCtx)
+				cancel()
+			}
+			return e
+		}
+		consecutiveAcquireFailures = 0
+		f.mu.Lock()
+		f.set = setID
+		f.onSessionHealthy = reset
+		f.mu.Unlock()
+		f.session = session
+		stopAvail := avail.ensureOnline(ctx, availRetry)
+		defer func() {
+			stopAvail()
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = session.Close(closeCtx)
+		}()
+		return f.listen(ctx, retryDelay)
+	})
+	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	avail.setOffline(closeCtx)
 }
 
 func run() (err error) {
@@ -418,28 +474,19 @@ func run() (err error) {
 	go func() { defer close(localDone); f.maintain(localCtx, 10*time.Second) }()
 	coordinatorDone := make(chan struct{})
 	go func() { defer close(coordinatorDone); f.coordinate(ctx, 10*time.Second) }()
-	retry(ctx, time.Second, func() error {
+	runSessionLoop(ctx, f, avail, func(ctx context.Context) (int, managedSession, error) {
 		set, e := ensureScaleSet(ctx, c, os.Getenv("SCALE_SET_NAME"))
 		if e != nil {
-			return e
+			return 0, nil, e
 		}
-		f.mu.Lock()
-		f.set = set.ID
-		f.mu.Unlock()
-		session, e := c.MessageSessionClient(ctx, set.ID, "ci-runner-controller")
+		rpcCtx, cancel := context.WithTimeout(ctx, scalesetRPCTimeout)
+		session, e := c.MessageSessionClient(rpcCtx, set.ID, "ci-runner-controller")
+		cancel()
 		if e != nil {
-			return e
+			return 0, nil, e
 		}
-		defer func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			avail.set(closeCtx, false)
-			_ = session.Close(closeCtx)
-		}()
-		f.session = session
-		avail.set(ctx, true)
-		return f.listen(ctx, time.Second)
-	})
+		return set.ID, session, nil
+	}, time.Second, 2*time.Second)
 	log.Print("shutdown: scheduling stopped; draining until jobs exit or reach lifetime")
 	drained := f.drain(time.Second)
 	stopLocal()

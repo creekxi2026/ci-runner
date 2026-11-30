@@ -40,11 +40,14 @@ func TestCacheMountInitializationAndOwnership(t *testing.T) {
 			if host["NetworkMode"] != "none" || host["ReadonlyRootfs"] != true {
 				t.Error("unsafe helper")
 			}
+			if host["Memory"] != float64(512*1024*1024) || host["MemorySwap"] != host["Memory"] {
+				t.Errorf("cache initializer needs 512 MiB bounded memory for cgroups v2 slab cache during prune: %+v", host)
+			}
 			caps := host["CapAdd"].([]any)
 			if len(caps) != 3 || caps[0] != "CHOWN" || caps[1] != "DAC_OVERRIDE" || caps[2] != "FOWNER" {
 				t.Error("initializer must retain FOWNER to chmod directories after ownership changes")
 			}
-			if !reflect.DeepEqual(b["Cmd"], []any{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume", "--prune"}) {
+			if !reflect.DeepEqual(b["Cmd"], []any{"/opt/ci/ci-helper", "cache-init", "--volume-root", "/opt/ci-cache-volume", "--prune"}) {
 				t.Fatalf("wrong initializer: %v", b["Cmd"])
 			}
 			initialized = true
@@ -192,7 +195,7 @@ func TestCacheSkipsPruneWhenSiblingJobActive(t *testing.T) {
 	if _, err := f.prepareDependencyCache(context.Background(), "job-2", secure(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cmd, []any{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}) {
+	if !reflect.DeepEqual(cmd, []any{"/opt/ci/ci-helper", "cache-init", "--volume-root", "/opt/ci-cache-volume"}) {
 		t.Fatalf("prune should be skipped while sibling job is active: %v", cmd)
 	}
 }

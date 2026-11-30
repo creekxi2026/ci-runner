@@ -31,52 +31,55 @@ Fields:
 - `peer_ip`: validated, pinned public destination IP of the last dial attempt,
   including when reached through a trusted upstream CONNECT proxy; not the
   upstream gateway's IP. Null when no validated destination was dialed.
-- `port`: destination port, not the helper listener's port.
+- `port`: destination port (`0..65535`), not the helper listener's port.
 - `phase`: `request`, `policy`, `resolve`, `dial`, `upstream_handshake`,
   `response`, or `relay` at completion/failure.
-- `error_type`: exception class name only, never exception text. Null for clean
-  EOF; `TimeoutError` for an idle select timeout.
+- `error_type`: allowlisted error category (`TimeoutError`,
+  `ConnectionResetError`, `ConnectionRefusedError`, `BrokenPipeError`,
+  `EOFError`, `DNSError`, `TLSError`, `UpstreamHTTPError`, `ProtocolError`,
+  `PolicyError`, `OSError`, `ValueError`), never raw error text. Null for clean
+  EOF; `TimeoutError` for an idle timeout.
 - `close_reason`: `eof`, `idle_timeout`, or `error`.
 - `close_direction`: active relay source (`client`/`server`) when a directional
-  operation fails; `both` for select errors/timeouts or completed bidirectional
-  EOF. `eof_directions` records which read halves reached EOF and in what order.
+  operation fails; `both` for idle timeouts or completed bidirectional EOF.
+  `eof_directions` records which read halves reached EOF and in what order.
 - `duration_seconds`: monotonic elapsed time from handler entry to completion.
 - `last_io_seconds`: monotonic offset from handler entry to the last fully
   forwarded chunk, or relay entry if no chunk was forwarded (zero before relay).
   Subtract from duration to determine time since last relay progress.
 - `bytes_client_to_server`, `bytes_server_to_client`: payload bytes in completed
-  `sendall` operations; partial writes preceding a send failure are not counted.
+  write operations; partial writes preceding a send failure are not counted.
 
-No paths, queries, headers, credentials, payload content, exception messages,
+No paths, queries, headers, credentials, payload content, raw error messages,
 resolver/upstream URLs, or container environment are logged.
 
 ## Protocol and bounds
 
 After CONNECT success (or the start of a plain HTTP response), errors only close
 the relay; they never append an HTTP error to the tunnel/response. Read EOF
-propagates a write-half-close to the other socket, while the remaining read half
-continues draining. A quiet relay has a finite 300-second idle wait and finite
-300-second socket I/O waits, instead of the old 90-second select cutoff. The
-job's independent 3600-second hard lifetime remains the overall helper bound.
-The trusted upstream handshake retains its total 15-second deadline.
+propagates a write-half-close (`CloseWrite`) to the other socket, while the
+remaining read half continues draining concurrently. A quiet relay has a finite
+300-second idle watchdog covering both reads and writes. The job's independent
+3600-second hard lifetime remains the overall helper bound. The trusted upstream
+handshake retains its total 15-second deadline.
 
-Before response bytes are started: policy/request rejection is 403, DNS or
-transport failure is 502, and timeout is 504. Empty/invalid DNS lookup fails
-closed as 502. All A and AAAA answers remain subject to public-address policy;
-private AAAA answers or failed AAAA lookup are not ignored. Resolver redirects
-remain forbidden. Listener binding, firewall, container capabilities/read-only
-settings, resolver TLS validation, and deployment configuration are unchanged.
+Before response bytes are started: malformed requests return 400, policy
+rejection returns 403, DNS or transport failure returns 502, and timeout returns
+504. Empty/invalid DNS lookup fails closed as 502. All A and AAAA answers remain
+subject to public-address policy; private AAAA answers or failed AAAA lookup are
+not ignored. Resolver redirects remain forbidden. Listener binding, firewall,
+container capabilities/read-only settings, resolver TLS validation, and
+deployment configuration are unchanged.
 
 ## Verification and causal limits
 
 Run locally without external networking:
 
 ```sh
-python3 -m unittest discover -s tests -p test_tunnel.py -v
-python3 -m unittest discover -s tests -v
+go test -race -v ./internal/egress
+go test -race ./...
 ```
 
-The socketpair regressions prove no HTTP after CONNECT errors, bidirectional
-half-close draining with real bytes, and diagnostic redaction. The idle tests
-use a controlled monotonic clock/select seam to exercise 100-second delayed
-progress and 300-second idle expiry without waiting those wall-clock durations.
+The localhost TCP socketpair regressions prove no HTTP after CONNECT errors,
+concurrent bidirectional half-close draining with real bytes, finite idle
+expiry, and diagnostic redaction without external network access.

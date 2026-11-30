@@ -27,11 +27,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.9'
+          go-version: '1.27.4'
           cache: false
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '24.14.0'
+          node-version: '26.13.1'
       - name: Prove tools, public internet and isolation
         env:
           HOLD_SECONDS: ${{ inputs.hold_seconds }}
@@ -45,12 +45,11 @@ jobs:
           ! command -v sudo
           git --version; node --version; npm --version; python3 --version
           go version; go env GOPROXY GOSUMDB; go test ./...
-          python3 -m unittest discover -s tests -v
           test -s /home/runner/.ci-workspace-ready
           test ! -e /templates
           # Public HTTPS reachability must not depend on anonymous API quotas.
           curl -fsS --max-time 30 https://github.com/robots.txt -o /dev/null
-          python3 scripts/network_probe.py
+          go run ./cmd/ci-tools network-probe
           printf 'RECOVERY_HOLD_START runner=%s\n' "$RUNNER_NAME"
           sleep "$HOLD_SECONDS"
       - name: Deliberate failed-job cleanup exercise

@@ -8,7 +8,7 @@ Lightweight, on-demand Linux ARM64 GitHub Actions runners for Docker/OrbStack, p
 - **Per-job isolation & bounded resources**: Read-only root filesystems, all capabilities dropped on workers (`cap_drop: ALL`, `no-new-privileges`, no Docker socket, no `sudo`), Docker `init` process reaping, and per-pool concurrency caps (`RUNNER_MAX_JOBS`, 1..3).
 - **Disk-backed workspaces with CoW templates**: Jobs mount private `home` and `tmp` subpaths from the shared local Docker volume `ci-work-linux-arm64`. Runner files are cloned per job via Linux `FICLONE` reflinks (with automatic byte-copy fallback); unused runner image templates older than 7 days are pruned automatically.
 - **Preinstalled toolchains & persistent language caches**:
-  - Pinned Go `1.26.9` and Node `24.14.0` pre-seeded into `RUNNER_TOOL_CACHE` for offline `setup-go` / `setup-node` reuse, plus `GOPROXY=https://goproxy.cn` and preinstalled PostgreSQL `17` (`/usr/lib/postgresql/17/bin`) for rootless local integration tests.
+  - Pinned Go `1.27.4` and Node `26.13.1` pre-seeded into `RUNNER_TOOL_CACHE` for offline `setup-go` / `setup-node` reuse, plus `GOPROXY=https://goproxy.cn` and preinstalled PostgreSQL `17` (`/usr/lib/postgresql/17/bin`) for rootless local integration tests.
   - Direct persistent dependency cache (`DEPENDENCY_CACHE_MODE=trusted` or `trusted-manual`) mounting `ci-deps-linux-arm64-cache` for `GOMODCACHE`, `GOCACHE`, `npm` (`_cacache`), `PIP_CACHE_DIR`, and `CI_JEST_CACHE_DIR`. When starting a job with no sibling jobs running, stale entries (>30 days) are expired and caches over 10 GiB are pruned by age down to 8 GiB automatically.
 - **Optional upstream proxy & DoH**: Set `PUBLIC_EGRESS_UPSTREAM_PROXY` (e.g. `http://host.docker.internal:7897`) and/or `PUBLIC_EGRESS_DOH_URL` (e.g. `https://dns.alidns.com/resolve`) for per-job egress without changing host/OrbStack DNS.
 
@@ -73,5 +73,4 @@ Run local verification:
 ```sh
 go test -race ./...
 go vet ./...
-python3 -m unittest discover -s tests -v
 ```

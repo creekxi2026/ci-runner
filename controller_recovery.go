@@ -410,8 +410,19 @@ func (f *fleet) maintain(ctx context.Context, interval time.Duration) {
 
 var (
 	getMessagePollTimeout = 90 * time.Second
+	scalesetRPCTimeout    = 30 * time.Second
+	deleteMessageTimeout  = 15 * time.Second
 	errPollTimeout        = errors.New("session message poll timed out")
 )
+
+func (f *fleet) markSessionHealthy() {
+	f.mu.Lock()
+	cb := f.onSessionHealthy
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
 
 // Keep the pending message through Scale and ack retries. Do not re-run the SDK
 // listener's synthetic initial statistics, which are an old session snapshot.
@@ -443,7 +454,7 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 			pollCtx, cancel := context.WithTimeout(ctx, getMessagePollTimeout)
 			defer cancel()
 			var err error
-			msg, err = f.session.GetMessage(pollCtx, last, 3)
+			msg, err = f.session.GetMessage(pollCtx, last, f.jobLimit())
 			if err != nil && pollCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 				return errPollTimeout
 			}
@@ -451,6 +462,7 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 		}); err != nil {
 			return err
 		}
+		f.markSessionHealthy()
 		if msg == nil {
 			continue
 		}
@@ -460,13 +472,21 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 		}); err != nil {
 			return err
 		}
-		if err := retrySession(ctx, delay, func() error {
-			err := f.session.DeleteMessage(ctx, msg.MessageID)
-			if errors.Is(err, scaleset.NotFoundError) {
+		acked := false
+		ackOnce := func() error {
+			ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteMessageTimeout)
+			defer cancel()
+			err := f.session.DeleteMessage(ackCtx, msg.MessageID)
+			if err == nil || errors.Is(err, scaleset.NotFoundError) {
+				acked = true
 				return nil
 			}
 			return err
-		}); err != nil {
+		}
+		if err := retrySession(ctx, delay, ackOnce); err != nil {
+			if !acked && ctx.Err() != nil {
+				_ = ackOnce()
+			}
 			return err
 		}
 		last = msg.MessageID
@@ -504,14 +524,19 @@ func timeoutConfig() (time.Duration, time.Duration, error) {
 	return idle, life, nil
 }
 func retry(ctx context.Context, delay time.Duration, fn func() error) error {
+	return retryErrors(ctx, delay, func(func()) error { return fn() }, false)
+}
+func retryReset(ctx context.Context, delay time.Duration, fn func(reset func()) error) error {
 	return retryErrors(ctx, delay, fn, false)
 }
 func retrySession(ctx context.Context, delay time.Duration, fn func() error) error {
-	return retryErrors(ctx, delay, fn, true)
+	return retryErrors(ctx, delay, func(func()) error { return fn() }, true)
 }
-func retryErrors(ctx context.Context, delay time.Duration, fn func() error, session bool) error {
+func retryErrors(ctx context.Context, initialDelay time.Duration, fn func(reset func()) error, session bool) error {
+	delay := initialDelay
+	reset := func() { delay = initialDelay }
 	for ctx.Err() == nil {
-		if err := fn(); err == nil {
+		if err := fn(reset); err == nil {
 			return nil
 		} else if session && (errors.Is(err, scaleset.NotFoundError) || errors.Is(err, scaleset.UnauthorizedError) || errors.Is(err, errPollTimeout)) {
 			log.Printf("session listener reacquire triggered: %v", err)
