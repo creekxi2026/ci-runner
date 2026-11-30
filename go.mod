@@ -1,6 +1,6 @@
 module github.com/creekxi2026/ci-runner
 
-go 1.26.3
+go 1.27.4
 
 require (
 	github.com/actions/scaleset v0.4.1-0.20260916214619-e6daac702355

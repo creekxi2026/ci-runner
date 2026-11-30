@@ -23,10 +23,13 @@ const (
 )
 
 var (
-	fromLinePattern     = regexp.MustCompile(`(?m)^FROM\s+(?:--[A-Za-z0-9_-]+=\S+\s+)*(\S+)`)
-	pinnedImagePattern  = regexp.MustCompile(`^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$`)
-	aptSourcePattern    = regexp.MustCompile(`'deb \[(check-valid-until=no|signed-by=/usr/share/postgresql-common/pgdg/apt\.postgresql\.org\.asc)\] (https://[^ ]+) ([a-z-]+) [^']+'`)
-	snapshotBasePattern = regexp.MustCompile(`^https://snapshot\.(?:ubuntu\.com/ubuntu|debian\.org/archive/(?:debian|debian-security))/[0-9]{8}T[0-9]{6}Z/$`)
+	fromLinePattern    = regexp.MustCompile(`(?m)^FROM\s+(?:--[A-Za-z0-9_-]+=\S+\s+)*(\S+)`)
+	pinnedImagePattern = regexp.MustCompile(`^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$`)
+	aptSourcePattern   = regexp.MustCompile(`'deb \[(signed-by=/usr/share/keyrings/ubuntu-archive-keyring\.gpg|signed-by=/usr/share/postgresql-common/pgdg/apt\.postgresql\.org\.asc)\] (https://[^ ]+) ([a-z-]+) [^']+'`)
+	allowedAPTSources  = map[string]string{
+		"signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg":                 "https://ports.ubuntu.com/ubuntu-ports/",
+		"signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc":       "https://apt.postgresql.org/pub/repos/apt/",
+	}
 )
 
 // PreflightTarget is a single public Dockerfile input to probe.
@@ -78,11 +81,7 @@ func ParsePreflightInputs(dockerfile string) ([]PreflightTarget, error) {
 	seenURLs := map[string]bool{}
 	for _, s := range sources {
 		option, base, suite := s[1], s[2], s[3]
-		if option == "check-valid-until=no" {
-			if !snapshotBasePattern.MatchString(base) {
-				return nil, fmt.Errorf("snapshot must be an explicit fixed HTTPS input: %q", base)
-			}
-		} else if base != "https://apt.postgresql.org/pub/repos/apt/" {
+		if wantBase, ok := allowedAPTSources[option]; !ok || base != wantBase {
 			return nil, fmt.Errorf("signed APT source must be an explicit fixed HTTPS input: %q", base)
 		}
 		u := base + "dists/" + suite + "/InRelease"

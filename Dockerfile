@@ -1,4 +1,4 @@
-FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS build
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -20,17 +20,18 @@ ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \
  && printf '%s\n' \
- 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble main universe' \
- 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble-updates main universe' \
- 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble-security main universe' > /etc/apt/sources.list \
- && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq lsb-release python3 python3-venv python3-pip iptables libicu74 libssl3t64 libkrb5-3 zlib1g build-essential gh rsync \
+ 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://ports.ubuntu.com/ubuntu-ports/ noble main universe' \
+ 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://ports.ubuntu.com/ubuntu-ports/ noble-updates main universe' \
+ 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://ports.ubuntu.com/ubuntu-ports/ noble-security main universe' > /etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 -o Acquire::http::Timeout=60 update \
+ && apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 -o Acquire::http::Timeout=60 install -y --no-install-recommends ca-certificates curl git jq lsb-release python3 python3-venv python3-pip iptables libicu74 libssl3t64 libkrb5-3 zlib1g build-essential gh rsync \
  && install -d /usr/share/postgresql-common/pgdg \
  && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
  && printf '%s  %s\n' 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc | sha256sum -c - \
  && printf '%s\n' \
  'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
- && apt-get update -o Dir::Etc::sourcelist="sources.list.d/pgdg.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" \
- && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 \
+ && apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 -o Acquire::http::Timeout=60 update -o Dir::Etc::sourcelist="sources.list.d/pgdg.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" \
+ && apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 -o Acquire::http::Timeout=60 install -y --no-install-recommends postgresql-17 postgresql-client-17 \
  && pg_dropcluster 17 main \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1001 -s /bin/bash runner

@@ -149,9 +149,9 @@ func TestParsePreflightInputs(t *testing.T) {
 	t.Run("unpinned and unrecognized sources rejected", func(t *testing.T) {
 		badCases := []string{
 			strings.Replace(dockerfile, "@sha256:", "@sha512:", 1),
-			strings.ReplaceAll(dockerfile, "https://snapshot.ubuntu.com", "https://private.example"),
+			strings.ReplaceAll(dockerfile, "https://ports.ubuntu.com", "https://private.example"),
 			strings.ReplaceAll(dockerfile, "https://apt.postgresql.org", "https://private.example"),
-			strings.Replace(dockerfile, "check-valid-until=no", "trusted=yes", 1),
+			strings.Replace(dockerfile, "signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg", "trusted=yes", 1),
 		}
 		for i, bad := range badCases {
 			if _, err := ParsePreflightInputs(bad); err == nil {

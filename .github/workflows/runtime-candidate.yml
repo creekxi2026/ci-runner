@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.9'
+          go-version: '1.27.4'
           cache: false
       - run: go test -v ./internal/citools -run 'TestImagePreflight|TestParsePreflightInputs'
   verify:
@@ -40,7 +40,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version: '1.26.9'
+          go-version: '1.27.4'
           cache: false
       - name: Check public image inputs before build
         timeout-minutes: 2
@@ -61,11 +61,11 @@ jobs:
             --security-opt no-new-privileges --mount type=volume,dst=/tmp \
             --entrypoint /bin/sh runtime-candidate:review -ec '
               /opt/ci/toolcache-init.sh /tmp/toolcache
-              test "$(/tmp/toolcache/go/1.26.9/arm64/bin/go version)" = "go version go1.26.9 linux/arm64"
+              test "$(/tmp/toolcache/go/1.27.4/arm64/bin/go version)" = "go version go1.27.4 linux/arm64"
               test "$(/tmp/toolcache/node/26.13.1/arm64/bin/node --version)" = "v26.13.1"
-              test -f /tmp/toolcache/go/1.26.9/arm64.complete
+              test -f /tmp/toolcache/go/1.27.4/arm64.complete
               test -f /tmp/toolcache/node/26.13.1/arm64.complete
-              test "$(readlink /tmp/toolcache/go/1.26.9/arm64)" = /opt/go
+              test "$(readlink /tmp/toolcache/go/1.27.4/arm64)" = /opt/go
               test ! -w /opt/go/bin/go
               /usr/lib/postgresql/17/bin/postgres --version | grep -q "(PostgreSQL) 17\."
               /usr/lib/postgresql/17/bin/initdb -D /tmp/pg-probe -A trust >/dev/null

@@ -106,7 +106,7 @@ func TestImageToolcacheContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, target string
 	}{
-		{"go", "1.26.9", goDir},
+		{"go", "1.27.4", goDir},
 		{"node", "26.13.1", nodeDir},
 	} {
 		entry := filepath.Join(cacheDir, tc.name, tc.version, "arm64")
