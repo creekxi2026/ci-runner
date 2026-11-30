@@ -13,7 +13,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -57,11 +57,11 @@ jobs:
             --entrypoint /bin/sh "$runner_ref" -ec '
               /opt/ci/toolcache-init.sh /tmp/toolcache
               test "$(/tmp/toolcache/go/1.26.9/arm64/bin/go version)" = "go version go1.26.9 linux/arm64"
-              test "$(/tmp/toolcache/node/24.14.0/arm64/bin/node --version)" = "v24.14.0"
+              test "$(/tmp/toolcache/node/26.13.1/arm64/bin/node --version)" = "v26.13.1"
               test -f /tmp/toolcache/go/1.26.9/arm64.complete
-              test -f /tmp/toolcache/node/24.14.0/arm64.complete
+              test -f /tmp/toolcache/node/26.13.1/arm64.complete
               test "$(readlink /tmp/toolcache/go/1.26.9/arm64)" = /opt/go
-              test "$(readlink /tmp/toolcache/node/24.14.0/arm64)" = /usr/local
+              test "$(readlink /tmp/toolcache/node/26.13.1/arm64)" = /usr/local
               test ! -w /opt/go/bin/go
               test ! -w /usr/local/bin/node
               /usr/lib/postgresql/17/bin/postgres --version | grep -q "(PostgreSQL) 17\."

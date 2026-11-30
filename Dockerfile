@@ -14,7 +14,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /controller /controller
 ENTRYPOINT ["/controller"]
 
-FROM node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8 AS node
+FROM docker.io/library/node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS node
 FROM ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55 AS runner
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -23,16 +23,17 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sourc
  'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble main universe' \
  'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble-updates main universe' \
  'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261004T000000Z/ noble-security main universe' > /etc/apt/sources.list \
- && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq lsb-release python3 python3-venv python3-pip iptables libicu74 libssl3t64 libkrb5-3 zlib1g build-essential gh rsync && rm -rf /var/lib/apt/lists/* \
- && useradd -m -u 1001 -s /bin/bash runner
-RUN install -d /usr/share/postgresql-common/pgdg \
+ && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq lsb-release python3 python3-venv python3-pip iptables libicu74 libssl3t64 libkrb5-3 zlib1g build-essential gh rsync \
+ && install -d /usr/share/postgresql-common/pgdg \
  && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
  && printf '%s  %s\n' 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc | sha256sum -c - \
  && printf '%s\n' \
  'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
- && apt-get update && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 \
+ && apt-get update -o Dir::Etc::sourcelist="sources.list.d/pgdg.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" \
+ && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 \
  && pg_dropcluster 17 main \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1001 -s /bin/bash runner
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx

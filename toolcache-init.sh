@@ -11,4 +11,4 @@ seed() {
  touch "$target.complete"
 }
 seed go 1.26.9 "$go_root"
-seed node 24.14.0 "$node_root"
+seed node 26.13.1 "$node_root"
