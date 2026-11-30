@@ -171,7 +171,7 @@ func (f *fleet) start(ctx context.Context) (err error) {
 	hp["ReadonlyRootfs"] = true
 	hp["Memory"] = 128 * 1024 * 1024
 	hp["NanoCpus"] = int64(250000000)
-	if err = f.createContext(ctx, name+"-proxy", f.image, "1001", []string{"python3", "/opt/ci/egress.py"}, f.proxyEnv, hp, network); err != nil {
+	if err = f.createContext(ctx, name+"-proxy", f.image, "1001", []string{"/opt/ci/ci-helper", "egress"}, f.proxyEnv, hp, network); err != nil {
 		return
 	}
 	if err = dockerContext(ctx, "POST", "/networks/"+f.netout+"/connect", obj{"Container": name + "-proxy"}, nil); err != nil {

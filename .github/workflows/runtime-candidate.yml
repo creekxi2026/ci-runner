@@ -2,33 +2,14 @@ name: Runtime candidate verification
 on:
   pull_request:
     paths:
-      - Dockerfile
-      - runner.sh
+      - '**.go'
       - go.mod
       - go.sum
-      - demand.go
-      - start_resource_matrix_test.go
-      - scale_failure_matrix_test.go
-      - controller.go
-      - controller_recovery.go
-      - availability.go
-      - workspace.go
-      - workspace-init.py
-      - shared_work.go
-      - shared_work_runtime_test.go
-      - cache.go
-      - cache-init.py
-      - cache-env.sh
-      - cache-toolcache-init.sh
-      - egress.py
-      - firewall.sh
-      - scripts/runtime_candidate.py
-      - tests/test_runtime_candidate.py
+      - Dockerfile
+      - .dockerignore
+      - '*.sh'
+      - 'scripts/**'
       - compose.yaml
-      - toolcache-init.sh
-      - tests/test_toolcache.py
-      - scripts/image_preflight.py
-      - tests/test_image_preflight.py
       - .github/workflows/images.yml
       - .github/workflows/runtime-candidate.yml
 permissions:
@@ -44,7 +25,11 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s tests -p test_image_preflight.py -v
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.9'
+          cache: false
+      - run: go test -v ./internal/citools -run 'TestImagePreflight|TestParsePreflightInputs'
   verify:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
@@ -53,23 +38,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check public image inputs before tool setup and build
-        timeout-minutes: 2
-        run: python3 scripts/image_preflight.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version: '1.26.9'
           cache: false
+      - name: Check public image inputs before build
+        timeout-minutes: 2
+        run: go run ./cmd/ci-tools image-preflight
       - name: Verify generic runtime contracts
         run: |
           go test -race ./...
           go vet ./...
-          python3 -m unittest discover -s tests
       - name: Select verified runner or build changed image inputs
         env:
           SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 scripts/runtime_candidate.py --source-revision "$SOURCE_REVISION"
+          go run ./cmd/ci-tools runtime-candidate --source-revision "$SOURCE_REVISION"
           docker image inspect runtime-candidate:review --format '{{.Id}}'
       - name: Prove offline toolcache and private job lifecycle
         run: |

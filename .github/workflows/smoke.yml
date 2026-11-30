@@ -45,12 +45,11 @@ jobs:
           ! command -v sudo
           git --version; node --version; npm --version; python3 --version
           go version; go env GOPROXY GOSUMDB; go test ./...
-          python3 -m unittest discover -s tests -v
           test -s /home/runner/.ci-workspace-ready
           test ! -e /templates
           # Public HTTPS reachability must not depend on anonymous API quotas.
           curl -fsS --max-time 30 https://github.com/robots.txt -o /dev/null
-          python3 scripts/network_probe.py
+          go run ./cmd/ci-tools network-probe
           printf 'RECOVERY_HOLD_START runner=%s\n' "$RUNNER_NAME"
           sleep "$HOLD_SECONDS"
       - name: Deliberate failed-job cleanup exercise

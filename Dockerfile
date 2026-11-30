@@ -3,8 +3,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY cmd ./cmd
+COPY internal ./internal
 ARG SOURCE_REVISION
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.imageRevision=${SOURCE_REVISION}" -o /controller .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.imageRevision=${SOURCE_REVISION}" -o /controller . \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /ci-helper ./cmd/ci-helper
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS controller
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -40,10 +43,9 @@ RUN curl -fsSL https://github.com/actions/runner/releases/download/v2.337.0/acti
 COPY --from=build /usr/local/go /opt/go
 ENV PATH="/opt/go/bin:/usr/lib/postgresql/17/bin:${PATH}"
 ENV GOPROXY=https://goproxy.cn GOSUMDB=sum.golang.org
-COPY egress.py firewall.sh runner.sh toolcache-init.sh cache-init.py /opt/ci/
-COPY cache-env.sh cache-toolcache-init.sh /opt/ci/
-COPY workspace-init.py /opt/ci/
-RUN chmod 755 /opt/ci/*.sh
+COPY --from=build /ci-helper /opt/ci/ci-helper
+COPY firewall.sh runner.sh toolcache-init.sh cache-env.sh cache-toolcache-init.sh /opt/ci/
+RUN chmod 755 /opt/ci/*.sh /opt/ci/ci-helper
 WORKDIR /home/runner
 USER runner
 CMD ["/opt/ci/runner.sh"]

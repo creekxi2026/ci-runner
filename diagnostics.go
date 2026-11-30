@@ -12,9 +12,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
-	"strings"
 	"time"
+
+	"github.com/creekxi2026/ci-runner/internal/egressdiag"
 )
 
 const diagnosticLimit = 512 * 1024
@@ -37,51 +37,33 @@ type proxyDiagnostic struct {
 	Received       int64    `json:"bytes_server_to_client"`
 }
 
-func oneOf(value string, allowed ...string) bool {
-	for _, a := range allowed {
-		if value == a {
-			return true
-		}
-	}
-	return false
-}
-
-var diagnosticHost = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-
 func sanitizeDiagnostic(line []byte, job string, closedAt string) ([]byte, bool) {
 	var d proxyDiagnostic
-	if len(line) > 4096 || json.Unmarshal(line, &d) != nil || d.Event != "egress_close" {
+	if len(line) > 4096 || json.Unmarshal(line, &d) != nil || d.Event != egressdiag.EventClose {
 		return nil, false
 	}
-	if !oneOf(d.Phase, "request", "policy", "resolve", "dial", "upstream_handshake", "response", "relay") ||
-		!oneOf(d.CloseReason, "eof", "idle_timeout", "error") || !oneOf(d.CloseDirection, "client", "server", "both") ||
-		!oneOf(d.ErrorType, "", "TimeoutError", "ConnectionResetError", "BrokenPipeError", "OSError", "ValueError", "UnicodeDecodeError", "UnicodeEncodeError", "gaierror", "URLError", "HTTPError") ||
-		(d.Port != 0 && d.Port != 80 && d.Port != 443) || d.Sent < 0 || d.Received < 0 ||
+	if !egressdiag.ValidPhase(d.Phase) ||
+		!egressdiag.ValidCloseReason(d.CloseReason) || !egressdiag.ValidCloseDirection(d.CloseDirection) ||
+		!egressdiag.ValidErrorType(d.ErrorType) ||
+		d.Port < 0 || d.Port > 65535 || d.Sent < 0 || d.Received < 0 ||
 		math.IsNaN(d.Duration) || math.IsInf(d.Duration, 0) || d.Duration < 0 || d.Duration > 86400 ||
 		d.LastIO < 0 || d.LastIO > d.Duration || len(d.EOF) > 2 {
 		return nil, false
 	}
 	for _, direction := range d.EOF {
-		if !oneOf(direction, "client", "server") {
+		if !egressdiag.ValidEOFDirection(direction) {
 			return nil, false
 		}
 	}
-	if len(d.Hostname) > 253 {
+	if d.Hostname != "" && !egressdiag.ValidHostname(d.Hostname) {
 		return nil, false
-	}
-	if d.Hostname != "" {
-		for _, label := range strings.Split(strings.TrimSuffix(d.Hostname, "."), ".") {
-			if !diagnosticHost.MatchString(label) {
-				return nil, false
-			}
-		}
 	}
 	if d.PeerIP != "" && net.ParseIP(d.PeerIP) == nil {
 		return nil, false
 	}
 	d.Job = job           // Never trust a job identity supplied in a log record.
 	d.ClosedAt = closedAt // Docker's timestamp, not a field supplied by the payload.
-	d.Event = "retained_egress_close"
+	d.Event = egressdiag.EventRetained
 	data, err := json.Marshal(d) // Unknown fields and all raw text are discarded.
 	return data, err == nil
 }

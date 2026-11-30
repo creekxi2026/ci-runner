@@ -82,7 +82,7 @@ func (f *fleet) prepareDependencyCache(ctx context.Context, job string, host obj
 	// firewall setup, and crash recovery already knows this job companion.
 	// Prune stale/oversized cache entries only when no sibling job is running.
 	helper := job + "-fw"
-	cmd := []string{"python3", "/opt/ci/cache-init.py", "--volume-root", "/opt/ci-cache-volume"}
+	cmd := []string{"/opt/ci/ci-helper", "cache-init", "--volume-root", "/opt/ci-cache-volume"}
 	if len(f.snapshot()) <= 1 {
 		cmd = append(cmd, "--prune")
 	}

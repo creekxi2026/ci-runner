@@ -18,9 +18,13 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-      - name: Check public image inputs before tool setup and build
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.9'
+          cache: false
+      - name: Check public image inputs before build
         timeout-minutes: 2
-        run: python3 scripts/image_preflight.py
+        run: go run ./cmd/ci-tools image-preflight
       - name: Check registry authentication before build
         timeout-minutes: 1
         env:
@@ -28,14 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$REGISTRY_TOKEN" | timeout 20s docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version: '1.26.9'
-          cache: false
       - run: |
           go test -race ./...
           go vet ./...
-          python3 -m unittest discover -s tests -v
       - name: Publish candidate images
         run: |
           set -euo pipefail
@@ -51,7 +50,7 @@ jobs:
           done
           # Prove the application toolchain is present without any network access
           # before promoting this release for deployment.
-          runner_ref="$(python3 -c 'import json; m=json.load(open("deployment/runner.json")); print(m["image.name"]+"@"+m["containerimage.digest"])')"
+          runner_ref="$(jq -r '."image.name" + "@" + ."containerimage.digest"' deployment/runner.json)"
           docker pull "$runner_ref"
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --mount type=volume,dst=/tmp \
@@ -70,8 +69,8 @@ jobs:
             '
           # Exercise the new image through the real controller's shared-work provisioner.
           bash scripts/check-shared-work-runtime.sh "$runner_ref"
-          python3 scripts/promote_latest.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment
-          python3 scripts/release_env.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment
+          go run ./cmd/ci-tools promote-latest "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment
+          go run ./cmd/ci-tools release-env "$GITHUB_REPOSITORY" "$GITHUB_SHA" deployment
           cp compose.yaml deployment/compose.yaml
       # Artifact creation selects the coherent deployment after all latest promotions.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 (Node 24)
