@@ -306,6 +306,26 @@ func TestLostSessionReturnsForReacquisitionWithoutCleanup(t *testing.T) {
 		t.Fatalf("lost session not returned intact: %v", err)
 	}
 }
+
+type hungSession struct{ fakeSession }
+
+func (s *hungSession) GetMessage(ctx context.Context, _ int, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHungGetMessageTimesOutAndReacquiresSession(t *testing.T) {
+	old := getMessagePollTimeout
+	getMessagePollTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { getMessagePollTimeout = old })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	f := &fleet{session: &hungSession{}, jobs: map[string]string{"busy": "net"}}
+	err := f.listen(ctx, time.Millisecond)
+	if !errors.Is(err, errPollTimeout) || len(f.jobs) != 1 {
+		t.Fatalf("hung poll should trigger session reacquisition without cleanup, got: %v", err)
+	}
+}
 func TestAmbiguousReadyFailureDoesNotKillPotentiallyBusyRunner(t *testing.T) {
 	api := &fakeRunners{}
 	networks := map[string]string{}

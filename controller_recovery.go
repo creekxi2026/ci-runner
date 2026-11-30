@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/actions/scaleset"
+	"log"
 	"net/url"
 	"os"
 	"regexp"
@@ -407,6 +408,11 @@ func (f *fleet) maintain(ctx context.Context, interval time.Duration) {
 	}
 }
 
+var (
+	getMessagePollTimeout = 90 * time.Second
+	errPollTimeout        = errors.New("session message poll timed out")
+)
+
 // Keep the pending message through Scale and ack retries. Do not re-run the SDK
 // listener's synthetic initial statistics, which are an old session snapshot.
 func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
@@ -434,8 +440,13 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 	for ctx.Err() == nil {
 		var msg *scaleset.RunnerScaleSetMessage
 		if err := retrySession(ctx, delay, func() error {
+			pollCtx, cancel := context.WithTimeout(ctx, getMessagePollTimeout)
+			defer cancel()
 			var err error
-			msg, err = f.session.GetMessage(ctx, last, 3)
+			msg, err = f.session.GetMessage(pollCtx, last, 3)
+			if err != nil && pollCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				return errPollTimeout
+			}
 			return err
 		}); err != nil {
 			return err
@@ -502,8 +513,11 @@ func retryErrors(ctx context.Context, delay time.Duration, fn func() error, sess
 	for ctx.Err() == nil {
 		if err := fn(); err == nil {
 			return nil
-		} else if session && (errors.Is(err, scaleset.NotFoundError) || errors.Is(err, scaleset.UnauthorizedError)) {
+		} else if session && (errors.Is(err, scaleset.NotFoundError) || errors.Is(err, scaleset.UnauthorizedError) || errors.Is(err, errPollTimeout)) {
+			log.Printf("session listener reacquire triggered: %v", err)
 			return err
+		} else if ctx.Err() == nil {
+			log.Printf("controller retry after error: %v", err)
 		}
 		if !pause(ctx, delay) {
 			break
