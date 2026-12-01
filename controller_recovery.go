@@ -409,11 +409,22 @@ func (f *fleet) maintain(ctx context.Context, interval time.Duration) {
 }
 
 var (
-	getMessagePollTimeout = 90 * time.Second
-	scalesetRPCTimeout    = 30 * time.Second
-	deleteMessageTimeout  = 15 * time.Second
-	errPollTimeout        = errors.New("session message poll timed out")
+	getMessagePollTimeout    = 90 * time.Second
+	scalesetRPCTimeout       = 30 * time.Second
+	deleteMessageTimeout     = 15 * time.Second
+	sessionCloseTimeout      = 30 * time.Second
+	maxConsecutivePollErrors = 3
+	errPollTimeout           = errors.New("session message poll timed out")
+	errSessionPollFailures   = errors.New("session message poll exceeded consecutive error limit")
 )
+
+func shouldReacquireSession(err error) bool {
+	return errors.Is(err, scaleset.NotFoundError) ||
+		errors.Is(err, scaleset.UnauthorizedError) ||
+		errors.Is(err, scaleset.BadRequestError) ||
+		errors.Is(err, errPollTimeout) ||
+		errors.Is(err, errSessionPollFailures)
+}
 
 func (f *fleet) markSessionHealthy() {
 	f.mu.Lock()
@@ -450,13 +461,24 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 	last := 0
 	for ctx.Err() == nil {
 		var msg *scaleset.RunnerScaleSetMessage
+		consecutivePollErrors := 0
 		if err := retrySession(ctx, delay, func() error {
 			pollCtx, cancel := context.WithTimeout(ctx, getMessagePollTimeout)
 			defer cancel()
 			var err error
 			msg, err = f.session.GetMessage(pollCtx, last, f.jobLimit())
-			if err != nil && pollCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			if err == nil {
+				return nil
+			}
+			if pollCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 				return errPollTimeout
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			consecutivePollErrors++
+			if !shouldReacquireSession(err) && consecutivePollErrors >= maxConsecutivePollErrors {
+				return fmt.Errorf("%w (%d consecutive poll errors): %w", errSessionPollFailures, consecutivePollErrors, err)
 			}
 			return err
 		}); err != nil {
@@ -473,6 +495,7 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 			return err
 		}
 		acked := false
+		consecutiveAckErrors := 0
 		ackOnce := func() error {
 			ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteMessageTimeout)
 			defer cancel()
@@ -480,6 +503,10 @@ func (f *fleet) listen(ctx context.Context, delay time.Duration) error {
 			if err == nil || errors.Is(err, scaleset.NotFoundError) {
 				acked = true
 				return nil
+			}
+			consecutiveAckErrors++
+			if !shouldReacquireSession(err) && ctx.Err() == nil && consecutiveAckErrors >= maxConsecutivePollErrors {
+				return fmt.Errorf("%w (%d consecutive ack errors): %w", errSessionPollFailures, consecutiveAckErrors, err)
 			}
 			return err
 		}
@@ -536,14 +563,18 @@ func retryErrors(ctx context.Context, initialDelay time.Duration, fn func(reset 
 	delay := initialDelay
 	reset := func() { delay = initialDelay }
 	for ctx.Err() == nil {
-		if err := fn(reset); err == nil {
+		err := fn(reset)
+		if err == nil {
 			return nil
-		} else if session && (errors.Is(err, scaleset.NotFoundError) || errors.Is(err, scaleset.UnauthorizedError) || errors.Is(err, errPollTimeout)) {
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if session && shouldReacquireSession(err) {
 			log.Printf("session listener reacquire triggered: %v", err)
 			return err
-		} else if ctx.Err() == nil {
-			log.Printf("controller retry after error: %v", err)
 		}
+		log.Printf("controller retry after error: %v", err)
 		if !pause(ctx, delay) {
 			break
 		}
@@ -552,6 +583,9 @@ func retryErrors(ctx context.Context, initialDelay time.Duration, fn func(reset 
 	return ctx.Err()
 }
 func pause(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

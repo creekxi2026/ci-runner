@@ -13,8 +13,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -362,6 +364,27 @@ type managedSession interface {
 
 const sustainedAcquireFailureLimit = 3
 
+func validateSession(s scaleset.RunnerScaleSetSession) error {
+	rawURL := strings.TrimSpace(s.MessageQueueURL)
+	if rawURL == "" {
+		return errors.New("invalid scaleset session: empty messageQueueUrl")
+	}
+	if s.MessageQueueURL != rawURL {
+		return errors.New("invalid scaleset session: messageQueueUrl contains surrounding whitespace")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("invalid scaleset session: malformed messageQueueUrl")
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return fmt.Errorf("invalid scaleset session: invalid messageQueueUrl scheme=%q host=%q", u.Scheme, u.Host)
+	}
+	if strings.TrimSpace(s.MessageQueueAccessToken) == "" {
+		return errors.New("invalid scaleset session: empty messageQueueAccessToken")
+	}
+	return nil
+}
+
 func runSessionLoop(
 	ctx context.Context,
 	f *fleet,
@@ -370,34 +393,74 @@ func runSessionLoop(
 	retryDelay time.Duration,
 	availRetry time.Duration,
 ) {
-	consecutiveAcquireFailures := 0
+	consecutiveUnhealthy := 0
+	recordUnhealthy := func() {
+		consecutiveUnhealthy++
+		if consecutiveUnhealthy >= sustainedAcquireFailureLimit && ctx.Err() == nil && !avail.isOfflineSynced() {
+			offCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			avail.setOffline(offCtx)
+			cancel()
+		}
+	}
 	_ = retryReset(ctx, retryDelay, func(reset func()) error {
 		setID, session, e := connect(ctx)
-		if e != nil {
-			consecutiveAcquireFailures++
-			if consecutiveAcquireFailures == sustainedAcquireFailureLimit && ctx.Err() == nil {
-				offCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				avail.setOffline(offCtx)
+		if e == nil && session == nil {
+			e = errors.New("invalid scaleset session: nil session")
+		}
+		if e == nil {
+			if ve := validateSession(session.Session()); ve != nil {
+				closeCtx, cancel := context.WithTimeout(context.Background(), sessionCloseTimeout)
+				_ = session.Close(closeCtx)
 				cancel()
+				e = ve
 			}
+		}
+		if e != nil {
+			recordUnhealthy()
 			return e
 		}
-		consecutiveAcquireFailures = 0
+		var (
+			healthMu       sync.Mutex
+			sessionHealthy bool
+			stopAvail      = func() {}
+		)
+		markHealthy := func() {
+			healthMu.Lock()
+			first := !sessionHealthy
+			if first {
+				sessionHealthy = true
+				stopAvail = avail.ensureOnline(ctx, availRetry)
+			}
+			healthMu.Unlock()
+			if first {
+				consecutiveUnhealthy = 0
+			}
+			reset()
+		}
 		f.mu.Lock()
 		f.set = setID
-		f.onSessionHealthy = reset
+		f.onSessionHealthy = markHealthy
 		f.mu.Unlock()
 		f.session = session
-		stopAvail := avail.ensureOnline(ctx, availRetry)
 		defer func() {
-			stopAvail()
-			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			f.mu.Lock()
+			f.onSessionHealthy = nil
+			f.mu.Unlock()
+			healthMu.Lock()
+			stop := stopAvail
+			healthy := sessionHealthy
+			healthMu.Unlock()
+			stop()
+			closeCtx, cancel := context.WithTimeout(context.Background(), sessionCloseTimeout)
 			defer cancel()
 			_ = session.Close(closeCtx)
+			if !healthy && ctx.Err() == nil {
+				recordUnhealthy()
+			}
 		}()
 		return f.listen(ctx, retryDelay)
 	})
-	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	closeCtx, cancel := context.WithTimeout(context.Background(), sessionCloseTimeout)
 	defer cancel()
 	avail.setOffline(closeCtx)
 }
