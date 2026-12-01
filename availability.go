@@ -86,6 +86,15 @@ func (a *availabilitySync) isOnlineSynced() bool {
 	return a.lastSynced == "true"
 }
 
+func (a *availabilitySync) isOfflineSynced() bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastSynced == "false"
+}
+
 // ensureOnline publishes true and retries with bounded backoff until GitHub accepts it
 // or the returned stop function / parent ctx cancels the loop.
 func (a *availabilitySync) ensureOnline(ctx context.Context, initialRetry time.Duration) func() {

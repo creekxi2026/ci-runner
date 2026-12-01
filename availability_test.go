@@ -91,8 +91,20 @@ func TestAvailabilitySyncPatchAndCreateOn404(t *testing.T) {
 
 type managedTestSession struct {
 	fakeSession
+	sess   *scaleset.RunnerScaleSetSession
 	getFn  func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error)
+	mu     sync.Mutex
 	closed bool
+}
+
+func (s *managedTestSession) Session() scaleset.RunnerScaleSetSession {
+	if s.sess != nil {
+		return *s.sess
+	}
+	return scaleset.RunnerScaleSetSession{
+		MessageQueueURL:         "https://pipelines.actions.githubusercontent.com/messages",
+		MessageQueueAccessToken: "test-token",
+	}
 }
 
 func (s *managedTestSession) GetMessage(ctx context.Context, last, capacity int) (*scaleset.RunnerScaleSetMessage, error) {
@@ -100,8 +112,16 @@ func (s *managedTestSession) GetMessage(ctx context.Context, last, capacity int)
 }
 
 func (s *managedTestSession) Close(context.Context) error {
+	s.mu.Lock()
 	s.closed = true
+	s.mu.Unlock()
 	return nil
+}
+
+func (s *managedTestSession) wasClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func newTestAvailability(t *testing.T, handler http.HandlerFunc) *availabilitySync {
@@ -115,6 +135,24 @@ func newTestAvailability(t *testing.T, handler http.HandlerFunc) *availabilitySy
 	a.apiBase = srv.URL
 	a.client = srv.Client()
 	return a
+}
+
+func waitOnlineSynced(t *testing.T, a *availabilitySync, ch <-chan struct{}) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	select {
+	case <-ch:
+	case <-time.After(time.Until(deadline)):
+		t.Error("online availability sync did not reach server")
+		return
+	}
+	for !a.isOnlineSynced() {
+		if time.Now().After(deadline) {
+			t.Error("availabilitySync did not finish updating lastSynced=true")
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestAvailabilityDoesNotFlapOnHealthyReacquireAndRetriesFailedOnlineSync(t *testing.T) {
@@ -159,17 +197,22 @@ func TestAvailabilityDoesNotFlapOnHealthyReacquireAndRetriesFailedOnlineSync(t *
 				polls++
 				if num == 1 {
 					if polls == 1 {
-						// Wait for the retried "true" sync to succeed before rotating session.
+						// Online sync must NOT begin until the first GetMessage succeeds.
 						select {
 						case <-onlineSynced:
-						case <-time.After(time.Second):
-							t.Error("online availability retry did not succeed")
+							t.Error("online availability synced before first healthy GetMessage")
+						case <-time.After(15 * time.Millisecond):
 						}
 						return nil, nil
 					}
+					// Wait for the retried "true" sync to succeed before rotating session.
+					waitOnlineSynced(t, avail, onlineSynced)
 					return nil, errPollTimeout // Healthy session rotation.
 				}
-				// Second session: wait briefly then cancel for graceful shutdown.
+				// Second session completes a healthy poll without re-publishing "true", then cancels.
+				if polls == 1 {
+					return nil, nil
+				}
 				cancel()
 				return nil, context.Canceled
 			},
@@ -246,4 +289,333 @@ func TestAvailabilityPublishesOfflineOnSustainedAcquireFailuresAndResetsBackoff(
 	if len(values) < 2 || values[0] != "false" || values[len(values)-1] != "false" {
 		t.Fatalf("expected offline on sustained failure and shutdown: %v", values)
 	}
+}
+
+func TestValidateSession(t *testing.T) {
+	tests := []struct {
+		name    string
+		session scaleset.RunnerScaleSetSession
+		wantErr bool
+	}{
+		{
+			name: "valid https",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://pipelines.actions.githubusercontent.com/_apis/messages?sessionId=abc",
+				MessageQueueAccessToken: "jwt-token",
+			},
+		},
+		{
+			name: "valid http",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "http://127.0.0.1:8080/messages",
+				MessageQueueAccessToken: "jwt-token",
+			},
+		},
+		{
+			name: "empty messageQueueUrl",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "whitespace messageQueueUrl",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "   ",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "surrounding whitespace in messageQueueUrl",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://pipelines.actions.githubusercontent.com/messages ",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid scheme",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "ftp://pipelines.actions.githubusercontent.com/messages",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "relative url",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "/messages",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "missing host",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https:///messages",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "port without hostname",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://:443/messages",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "malformed url",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://[::1",
+				MessageQueueAccessToken: "jwt-token",
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty access token",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://pipelines.actions.githubusercontent.com/messages",
+				MessageQueueAccessToken: "",
+			},
+			wantErr: true,
+		},
+		{
+			name: "whitespace access token",
+			session: scaleset.RunnerScaleSetSession{
+				MessageQueueURL:         "https://pipelines.actions.githubusercontent.com/messages",
+				MessageQueueAccessToken: "   ",
+			},
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateSession(tc.session)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %+v", tc.session)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %+v: %v", tc.session, err)
+			}
+		})
+	}
+}
+
+func TestRunSessionLoopRejectsInvalidSessionsClosesAndPublishesOffline(t *testing.T) {
+	var mu sync.Mutex
+	var values []string
+	onlineSynced := make(chan struct{}, 2)
+
+	avail := newTestAvailability(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		val := body["value"]
+		values = append(values, val)
+		if val == "true" {
+			select {
+			case onlineSynced <- struct{}{}:
+			default:
+			}
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	invalidSpecs := []scaleset.RunnerScaleSetSession{
+		{MessageQueueURL: "", MessageQueueAccessToken: "tok"},
+		{MessageQueueURL: "ftp://broker.invalid/queue", MessageQueueAccessToken: "tok"},
+		{MessageQueueURL: "https://pipelines.actions.githubusercontent.com/messages", MessageQueueAccessToken: ""},
+	}
+	var invalidSessions []*managedTestSession
+	attempts := 0
+	f := &fleet{jobs: map[string]string{}}
+	runSessionLoop(ctx, f, avail, func(ctx context.Context) (int, managedSession, error) {
+		attempts++
+		if attempts <= len(invalidSpecs) {
+			spec := invalidSpecs[attempts-1]
+			s := &managedTestSession{
+				sess: &spec,
+				getFn: func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+					t.Errorf("GetMessage called on invalid session attempt %d", attempts)
+					return nil, errors.New("unexpected poll")
+				},
+			}
+			invalidSessions = append(invalidSessions, s)
+			return 42, s, nil
+		}
+		polls := 0
+		return 42, &managedTestSession{
+			getFn: func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+				polls++
+				if polls == 1 {
+					return nil, nil
+				}
+				waitOnlineSynced(t, avail, onlineSynced)
+				cancel()
+				return nil, context.Canceled
+			},
+		}, nil
+	}, time.Millisecond, 2*time.Millisecond)
+
+	if len(invalidSessions) != len(invalidSpecs) {
+		t.Fatalf("expected %d invalid attempts, got %d", len(invalidSpecs), len(invalidSessions))
+	}
+	for i, s := range invalidSessions {
+		if !s.wasClosed() {
+			t.Fatalf("invalid session %d was not closed", i+1)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 3 invalid sessions -> offline ("false"), then valid session healthy -> online ("true"), then shutdown -> offline ("false").
+	if len(values) != 3 || values[0] != "false" || values[1] != "true" || values[2] != "false" {
+		t.Fatalf("unexpected availability sequence: %v", values)
+	}
+}
+
+func TestRunSessionLoopHealthGatedAvailabilityOnUnhealthySessions(t *testing.T) {
+	t.Run("cold start 400 on first poll flips offline then recovers", func(t *testing.T) {
+		var mu sync.Mutex
+		var values []string
+		onlineSynced := make(chan struct{}, 2)
+
+		avail := newTestAvailability(t, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			val := body["value"]
+			values = append(values, val)
+			if val == "true" {
+				select {
+				case onlineSynced <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var sessions []*managedTestSession
+		attempts := 0
+		f := &fleet{jobs: map[string]string{}}
+		runSessionLoop(ctx, f, avail, func(ctx context.Context) (int, managedSession, error) {
+			attempts++
+			if attempts <= sustainedAcquireFailureLimit {
+				s := &managedTestSession{
+					getFn: func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+						return nil, scaleset.BadRequestError
+					},
+				}
+				sessions = append(sessions, s)
+				return 42, s, nil
+			}
+			polls := 0
+			s := &managedTestSession{
+				getFn: func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+					polls++
+					if polls == 1 {
+						return nil, nil
+					}
+					waitOnlineSynced(t, avail, onlineSynced)
+					cancel()
+					return nil, context.Canceled
+				},
+			}
+			sessions = append(sessions, s)
+			return 42, s, nil
+		}, time.Millisecond, 2*time.Millisecond)
+
+		for i, s := range sessions {
+			if !s.wasClosed() {
+				t.Fatalf("session %d was not closed", i+1)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(values) != 3 || values[0] != "false" || values[1] != "true" || values[2] != "false" {
+			t.Fatalf("unexpected availability transitions: %v", values)
+		}
+	})
+
+	t.Run("healthy session degrades to sustained 400 then flips offline and recovers", func(t *testing.T) {
+		var mu sync.Mutex
+		var values []string
+		onlineSynced := make(chan struct{}, 4)
+
+		avail := newTestAvailability(t, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			val := body["value"]
+			values = append(values, val)
+			if val == "true" {
+				select {
+				case onlineSynced <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		attempts := 0
+		f := &fleet{jobs: map[string]string{}}
+		runSessionLoop(ctx, f, avail, func(ctx context.Context) (int, managedSession, error) {
+			attempts++
+			num := attempts
+			polls := 0
+			return 42, &managedTestSession{
+				getFn: func(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+					polls++
+					switch {
+					case num == 1:
+						if polls == 1 {
+							return nil, nil // Healthy startup -> publishes "true".
+						}
+						waitOnlineSynced(t, avail, onlineSynced)
+						return nil, scaleset.BadRequestError // Poisoned refreshed JWT -> reacquire.
+					case num >= 2 && num < 2+sustainedAcquireFailureLimit:
+						// Replacement sessions immediately fail before becoming healthy.
+						return nil, scaleset.BadRequestError
+					default:
+						// Broker recovered!
+						if polls == 1 {
+							return nil, nil
+						}
+						waitOnlineSynced(t, avail, onlineSynced)
+						cancel()
+						return nil, context.Canceled
+					}
+				},
+			}, nil
+		}, time.Millisecond, 2*time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		// Expected: initial "true", then "false" after 3 unhealthy replacement sessions,
+		// then "true" on recovery, then "false" on graceful shutdown.
+		want := []string{"true", "false", "true", "false"}
+		if len(values) != len(want) {
+			t.Fatalf("unexpected availability transitions: got %v want %v", values, want)
+		}
+		for i := range want {
+			if values[i] != want[i] {
+				t.Fatalf("unexpected availability transitions: got %v want %v", values, want)
+			}
+		}
+	})
 }

@@ -326,6 +326,132 @@ func TestHungGetMessageTimesOutAndReacquiresSession(t *testing.T) {
 		t.Fatalf("hung poll should trigger session reacquisition without cleanup, got: %v", err)
 	}
 }
+
+type badRequestSession struct {
+	fakeSession
+	calls int
+}
+
+func (s *badRequestSession) GetMessage(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+	s.calls++
+	return nil, fmt.Errorf("failed to get next message: %w: required claims are missing from JWT", scaleset.BadRequestError)
+}
+
+func TestBadRequestImmediatelyTriggersSessionReacquire(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sess := &badRequestSession{}
+	f := &fleet{session: sess, jobs: map[string]string{"busy": "net"}}
+	err := f.listen(ctx, time.Millisecond)
+	if !errors.Is(err, scaleset.BadRequestError) {
+		t.Fatalf("expected BadRequestError to trigger reacquire, got: %v", err)
+	}
+	if sess.calls != 1 {
+		t.Fatalf("expected immediate reacquire on first 400 Bad Request, got %d polls", sess.calls)
+	}
+	if len(f.jobs) != 1 {
+		t.Fatalf("active jobs should be preserved across session reacquire, got %d", len(f.jobs))
+	}
+}
+
+type scriptedPollSession struct {
+	fakeSession
+	getFn func(call int) (*scaleset.RunnerScaleSetMessage, error)
+	delFn func(call int) error
+	gets  int
+	dels  int
+}
+
+func (s *scriptedPollSession) GetMessage(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
+	s.gets++
+	return s.getFn(s.gets)
+}
+
+func (s *scriptedPollSession) DeleteMessage(context.Context, int) error {
+	s.dels++
+	if s.delFn != nil {
+		return s.delFn(s.dels)
+	}
+	return nil
+}
+
+func TestConsecutivePollErrorsTriggerReacquireAndResetOnHealthyPoll(t *testing.T) {
+	t.Run("persistent non-4xx poll errors trigger reacquire at limit", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sentinel := errors.New(`Get "": unsupported protocol scheme ""`)
+		sess := &scriptedPollSession{
+			getFn: func(int) (*scaleset.RunnerScaleSetMessage, error) {
+				return nil, sentinel
+			},
+		}
+		f := &fleet{session: sess, jobs: map[string]string{"busy": "net"}}
+		err := f.listen(ctx, time.Millisecond)
+		if !errors.Is(err, errSessionPollFailures) || !errors.Is(err, sentinel) {
+			t.Fatalf("expected wrapped errSessionPollFailures, got: %v", err)
+		}
+		if sess.gets != maxConsecutivePollErrors {
+			t.Fatalf("expected exactly %d polls before reacquire, got %d", maxConsecutivePollErrors, sess.gets)
+		}
+		if len(f.jobs) != 1 {
+			t.Fatalf("active jobs should be preserved, got %d", len(f.jobs))
+		}
+	})
+
+	t.Run("healthy nil poll resets consecutive error count", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// 2 errors -> healthy (nil, nil) -> 2 errors -> healthy (nil, nil) -> cancel.
+		sess := &scriptedPollSession{
+			getFn: func(call int) (*scaleset.RunnerScaleSetMessage, error) {
+				switch call {
+				case 1, 2, 4, 5:
+					return nil, errors.New("transient 502")
+				case 3, 6:
+					return nil, nil
+				default:
+					cancel()
+					return nil, context.Canceled
+				}
+			},
+		}
+		healthyCalls := 0
+		f := &fleet{
+			session:          sess,
+			jobs:             map[string]string{},
+			onSessionHealthy: func() { healthyCalls++ },
+		}
+		err := f.listen(ctx, time.Millisecond)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected clean cancel without reacquire, got: %v", err)
+		}
+		if healthyCalls != 2 {
+			t.Fatalf("expected 2 healthy polls, got %d", healthyCalls)
+		}
+	})
+
+	t.Run("persistent DeleteMessage errors trigger reacquire", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sentinel := errors.New(`Delete "/7": unsupported protocol scheme ""`)
+		sess := &scriptedPollSession{
+			getFn: func(int) (*scaleset.RunnerScaleSetMessage, error) {
+				return &scaleset.RunnerScaleSetMessage{MessageID: 7}, nil
+			},
+			delFn: func(int) error {
+				return sentinel
+			},
+		}
+		f := &fleet{session: sess, jobs: map[string]string{}}
+		err := f.listen(ctx, time.Millisecond)
+		if !errors.Is(err, errSessionPollFailures) || !errors.Is(err, sentinel) {
+			t.Fatalf("expected DeleteMessage persistent failure to trigger reacquire, got: %v", err)
+		}
+		if sess.dels != maxConsecutivePollErrors {
+			t.Fatalf("expected exactly %d DeleteMessage attempts, got %d", maxConsecutivePollErrors, sess.dels)
+		}
+	})
+}
 func TestAmbiguousReadyFailureDoesNotKillPotentiallyBusyRunner(t *testing.T) {
 	api := &fakeRunners{}
 	networks := map[string]string{}
