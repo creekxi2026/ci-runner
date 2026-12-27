@@ -39,8 +39,8 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 WORKDIR /opt/actions-runner
-RUN curl -fsSL https://github.com/actions/runner/releases/download/v2.337.0/actions-runner-linux-arm64-2.337.0.tar.gz -o /runner.tar.gz \
- && printf '%s  %s\n' 9b1dc70626422526e3c94767cf024896beb15da5342a3f4819bf2feac13e0393 /runner.tar.gz | sha256sum -c - \
+RUN curl -fsSL https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-arm64-2.339.1.tar.gz -o /runner.tar.gz \
+ && printf '%s  %s\n' e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0 /runner.tar.gz | sha256sum -c - \
  && tar -xzf /runner.tar.gz && rm /runner.tar.gz && chown -R runner:runner /home/runner /opt/actions-runner
 COPY --from=build /usr/local/go /opt/go
 ENV PATH="/opt/go/bin:/usr/lib/postgresql/17/bin:${PATH}"
